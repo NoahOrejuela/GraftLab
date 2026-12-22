@@ -5,9 +5,10 @@ number the caller supplies: scores come from the scorer, thresholds from the tas
 """
 
 import math
+from fnmatch import fnmatchcase
 from pathlib import Path
 
-from . import canonical, checkpoint, config, edits, gate, splits, stats
+from . import adapters, canonical, checkpoint, config, edits, gate, splits, stats
 from .checkpoint import Weights
 from .edits import Artifacts
 from .errors import GraftLabError, Refused
@@ -125,15 +126,58 @@ class Run:
     def propose_edit(self, ops: list[dict], rationale: str = "") -> dict:
         self._need_open()
         self._need("baseline", self.ledger.find("baseline"), "Score the base model first.")
+        if any(isinstance(op, dict) and op.get("op") == "replace" for op in ops):
+            raise Refused("replace", "Whole tensors may only come from healing.", "Call heal on an edit.")
         report = self.check_edit(ops)
         name = edits.edit_id(ops)
         if found := self.ledger.find("edit", edit=name):
             return found[0]
-        used, limit = self.budget()["edits"]
-        if used >= limit:
-            raise Refused("max_edits", f"Edits proposed: {used} of {limit}.", REPORT)
+        self._need_edits()
         return self.ledger.append("edit", {"ops": ops, "rationale": rationale, "check": report}, edit=name,
                                   parents=["R1"], base=self.base.state_hash)
+
+    def heal(self, edit_id: str) -> dict:
+        """Train the edited model back toward the base where the edit cost something. Reads dev items only.
+
+        The healed model is a new edit: the old ops plus the healed tensors. It has to pass the same gate, and its
+        dev score is flattered, because it was trained on those items. Tensors the edit changed are never trained, so
+        healing cannot switch a masked unit back on.
+        """
+        settings, edit = self.cfg["heal"], self._sound(edit_id)
+        if settings["method"] == "none":
+            raise Refused("heal", "This task has heal.method set to none.")
+        if self.ledger.find("heal", healed=edit_id):
+            raise Refused("heal", f"{edit_id} is already healed.")
+        if found := self.ledger.find("heal", edit=edit_id):
+            return found[0]
+        self._need_open()
+        self._need_edits()
+        pools = ["dev", *self._behavior_pools("dev"), "kl.dev"]
+        self._afford(config.heal_cost(self.cfg))
+        ops, shielded = edit["body"]["ops"], self.cfg["scope"]["protected_tensors"]
+        edited = edits.build(self.base, ops, self.units, self.artifacts)
+        names = [name for name, t in edited.items()
+                 if any(fnmatchcase(name, p) for p in settings["targets"]) and len(t.shape) == 2
+                 and not any(fnmatchcase(name, p) for p in shielded) and t.digest == self.base[name].digest]
+        if not names:
+            raise Refused("heal", "heal.targets matches no tensor that healing may train.")
+        healer = adapters.healer(self.cfg["eval"]["adapter"])
+        tensors, report = healer.heal(
+            self.base, edited, checkpoint.folder_of(self.base_path), self.cfg["eval"], settings, names,
+            self.cfg["pools"]["seed"], self.dev_items(),
+            [item for pool in self._behavior_pools("dev") for item in self.dev_items(pool)], self.dev_items("kl.dev"))
+        healed = check = None
+        if tensors:   # the cap on changed weights is for surgery; heal.targets says what healing may reach
+            ops = [*ops, *({"op": "replace", "tensor": name, "before": "sha256:" + edited[name].digest,
+                            "value": self.artifacts.add(t)} for name, t in tensors.items())]
+            healed, check = edits.edit_id(ops), edits.check(self.base, ops, self.units, self.artifacts, shielded)[0]
+        record = self.ledger.append("heal", report | {"method": settings["method"], "trained_on": pools,
+                                                      "healed": healed}, edit=edit_id, parents=[edit["id"]],
+                                    base=self.base.state_hash, env=healer.libraries())
+        if healed:
+            self.ledger.append("edit", {"ops": ops, "rationale": f"{edit_id}, healed", "check": check}, edit=healed,
+                               parents=["R1", record["id"]], base=self.base.state_hash)
+        return record
 
     def predict(self, edit_id: str, gain: float, side_effects: str) -> dict:
         """Save what the driver expects, before any hidden item is scored."""
@@ -169,7 +213,7 @@ class Run:
                 raise Refused("gain_floor", f"The edit flips so many answers that held-out could only resolve a gain "
                               f"of {floor:.3f}; dev showed {seen:.3f}.", "No look was spent.")
             parents += [dev["id"], prediction["id"]]
-        self._afford([pool])
+        self._afford(self._pools[pool]["n"])
         answer = self._score(edit["body"]["ops"], [pool], [], edit)
         body = gate.describe(answer["pools"][pool], rules["confidence"])
         floor = stats.gain_floor(self.cfg["pools"]["task"]["held_out"], body["discordance"], rules["margin"],
@@ -251,7 +295,7 @@ class Run:
 
     def _guard(self, edit, mode, stage, parents) -> dict:
         pools = self._behavior_pools(stage) if mode == "full" else []
-        self._afford(pools)
+        self._afford(sum(self._pools[p]["n"] for p in pools))
         answer = self._score(edit["body"]["ops"], pools, [f"kl.{stage}"], edit)
         body = {"mode": mode, "kl": answer["kl"][f"kl.{stage}"]["mean"], "protected": self._protected(answer, stage)}
         return self._append("guard", answer, body, parents, edit["edit"])
@@ -286,8 +330,12 @@ class Run:
                           "Propose a different edit.")
         return edit
 
-    def _afford(self, pools) -> None:
-        cost = sum(self._pools[p]["n"] for p in pools)
+    def _need_edits(self) -> None:
+        used, limit = self.budget()["edits"]
+        if used >= limit:
+            raise Refused("max_edits", f"Edits proposed: {used} of {limit}.", REPORT)
+
+    def _afford(self, cost: int) -> None:
         left = self.budget()["generations_before_wrap_up"]
         if cost > left:
             raise Refused("max_generations", f"This needs {cost} generations and {max(0, math.floor(left))} are left "

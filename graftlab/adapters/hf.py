@@ -50,7 +50,7 @@ class Adapter:
             raise GraftLabError(f"PyTorch {torch.__version__} finds no {self.device.type} device on this machine")
         torch.use_deterministic_algorithms(True, warn_only=True)
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(folder, local_files_only=True)
-        self.model = _load(weights, folder).to(self.device).eval()
+        self.model = self._place(_load(weights, folder)).eval()
         ends = self.model.generation_config.eos_token_id
         ends = ends if isinstance(ends, list) else [ends]
         self.ends = sorted({e for e in (*ends, self.tokenizer.eos_token_id) if e is not None})
@@ -64,16 +64,23 @@ class Adapter:
             getattr(torch, self.device.type).empty_cache()   # or PyTorch keeps it from the scorer's process
 
     def answers(self, prompts):
-        out = [""] * len(prompts)
+        return [self.decode(tokens) for tokens in self.continuations(prompts)]
+
+    def decode(self, tokens):
+        return self.tokenizer.decode(tokens[:-1] if tokens and tokens[-1] in self.ends else tokens,
+                                     skip_special_tokens=True)
+
+    def continuations(self, prompts, limit=None):
+        """Greedy tokens for each prompt, with the end token if the model stopped by itself."""
+        out = [[]] * len(prompts)
         with torch.inference_mode():
             for places, tokens in self._batches(prompts):
                 made = self.model.generate(
                     input_ids=tokens, attention_mask=torch.ones_like(tokens), do_sample=False, num_beams=1,
                     temperature=None, top_p=None, top_k=None, eos_token_id=self.ends, pad_token_id=self.ends[0],
-                    max_new_tokens=self.settings["max_new_tokens"])[:, tokens.shape[1]:]
+                    max_new_tokens=limit or self.settings["max_new_tokens"])[:, tokens.shape[1]:]
                 for place, row in zip(places, made.tolist()):
-                    stop = next((i for i, token in enumerate(row) if token in self.ends), len(row))
-                    out[place] = self.tokenizer.decode(row[:stop], skip_special_tokens=True)
+                    out[place] = row[:next((i for i, token in enumerate(row) if token in self.ends), len(row)) + 1]
         return out
 
     def logprobs(self, prompts) -> Iterator[array]:
@@ -173,6 +180,9 @@ class Adapter:
         if not found:
             raise GraftLabError(f"the model has no tensor named like {rule.tensor}")
         return found
+
+    def _place(self, model):
+        return model.to(self.device)
 
     def _encode(self, prompt):
         if self.tokenizer.chat_template:
