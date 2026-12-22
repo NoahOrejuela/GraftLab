@@ -20,6 +20,7 @@ OPS = {   # op: (required keys, optional keys)
     "orth": ({"tensor", "direction"}, {"strength", "axis"}),
     "delta": ({"tensor", "delta"}, {"strength"}),
     "mask_units": ({"kind", "layer", "ids"}, set()),
+    "replace": ({"tensor", "before", "value"}, set()),   # made by healing: a whole tensor, by content hash
 }
 
 
@@ -44,10 +45,11 @@ class Artifacts:
 
     def add(self, tensor: Tensor) -> str:
         ref = "sha256:" + tensor.digest
-        self._held[ref] = tensor
-        if self.folder:
+        if self.folder:   # read back from the file when needed, so a healed model is not held in memory
             self.folder.mkdir(parents=True, exist_ok=True)
             checkpoint.save({"value": tensor}, self._path(ref))
+        else:
+            self._held[ref] = tensor
         return ref
 
     def get(self, ref: str) -> Tensor:
@@ -116,7 +118,13 @@ def check(weights: Weights, ops: Sequence[Mapping], units: Mapping[str, UnitRule
         return report, None
     shielded = [n for n in touched if any(fnmatchcase(n, pattern) for pattern in protected)]
     note("protected", not shielded, ", ".join(shielded))
+    whole = {op["tensor"] for op in ops if op["op"] == "replace"}   # healing moves most of a model, so only count
+    touched = [name for name in touched if name not in whole]
     changed = 0
+    for name in sorted(whole):
+        count = dtypes.count_changed(weights[name].dtype, bytes(weights[name].data), bytes(edited[name].data))
+        report["moved"][name] = {"changed": count, "relative_distance": None}
+        changed += count
     for name in touched:
         old, new = weights[name], edited[name]
         count = dtypes.count_different(old.dtype, bytes(old.data), bytes(new.data))
@@ -187,6 +195,13 @@ def _apply(weights: Weights, op: Mapping, units: Mapping[str, UnitRule], artifac
         return out
     name = names[0]
     old = weights[name]
+    if op["op"] == "replace":
+        new = artifacts.get(op["value"])
+        if (new.dtype, new.shape) != (old.dtype, old.shape):
+            raise EditError("shapes", f"{new.dtype} {list(new.shape)} does not fit {name}, {old.dtype} {list(old.shape)}")
+        if old.digest != op["before"].removeprefix("sha256:"):
+            raise EditError("before", f"{name} is not the tensor this replacement was made from")
+        return {name: new}
     values = old.values()
     if op["op"] == "scale":
         factor = op["factor"]
@@ -272,7 +287,7 @@ def _check_schema(op: Mapping) -> None:
     keys = set(op) - {"op"}
     if not required <= keys or not keys <= required | optional:
         fail(f"{op['op']} takes {sorted(required)} and optionally {sorted(optional)}, got {sorted(keys)}")
-    for key in keys & {"tensor", "kind", "direction", "delta"}:
+    for key in keys & {"tensor", "kind", "direction", "delta", "before", "value"}:
         if not isinstance(op[key], str):
             fail(f"{key} must be text")
     for key in keys & {"factor", "strength"}:

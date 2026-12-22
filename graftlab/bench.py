@@ -105,6 +105,8 @@ def task() -> dict:
         "localize": {"method": "contrast", "unit_kind": "neurons", "k_start": 8, "top_k": 64,
                      "dose_rule": "smallest", "rerank_every": 0, "rerank_rounds": 0, "min_units": 16,
                      "min_split_half_overlap": 0.5, "null_percentile": 0.99, "max_bisections": 2},
+        "heal": {"method": "none", "rank": 1, "learning_rate": 1e-4, "epochs": 1, "batch_size": 1, "max_tokens": 1,
+                 "targets": ["*"]},
         "verify": {"require_alignment": True, "alignment": ["manners"], "judge_scored": []},
         "units": {kind: {"tensor": r.tensor, "axis": r.axis} for kind, r in UNITS.items()},
         "eval": {"adapter": "toy", "decode": "greedy", "device": "cpu", "batch_size": 1, "max_new_tokens": 1},

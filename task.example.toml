@@ -66,7 +66,7 @@ changed_fraction_cap = 0.001
 [budget]
 max_edits = 12
 max_heldout_evals = 6
-max_generations = 50000
+max_generations = 53000
 wrap_up_at = 0.25           # share of max_generations kept back for the final check
 
 [localize]
@@ -81,6 +81,16 @@ min_units = 16
 min_split_half_overlap = 0.5
 null_percentile = 0.99
 max_bisections = 2
+
+[heal]                      # after the search, train the best edit back toward the base where it cost something
+method = "none"             # "qlora": train with the model in 4-bit, needs bitsandbytes; "lora": in full precision
+rank = 16
+learning_rate = 2e-4
+epochs = 1
+batch_size = 8
+max_tokens = 512            # words of each answer to train on; longer needs more memory
+targets = ["model.*layers.*.mlp.*_proj.weight", "model.*layers.*.self_attn.*_proj.weight",   # never the ones the
+           "model.*layers.*.linear_attn.*proj*.weight"]                                       # edit changed
 
 [units.neurons]             # where a unit writes its output. These follow transformers' Qwen3.5 code;
 tensor = "model.language_model.layers.{layer}.mlp.down_proj.weight"   # check them against the checkpoint
