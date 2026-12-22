@@ -50,3 +50,8 @@ folder; it downloads nothing and runs no code from it. Without them, its tests a
   unit. Only the scores decide whether an edit is kept.
 - **A driver model is not fenced off yet.** `harness.py` enforces the rules on whoever calls it, but code running in the
   same process could go around them. That needs the tool server, which is not built.
+
+## License
+
+Copyright (C) 2026 NoahOrejuela. GraftLab is free software under the GNU Affero General Public License, version 3 or
+any later version (`AGPL-3.0-or-later`). It comes with no warranty. See [LICENSE](LICENSE).
