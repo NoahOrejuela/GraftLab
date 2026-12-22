@@ -7,6 +7,7 @@ Nothing is downloaded and no code from a model folder is run.
 import re
 import warnings
 from array import array
+from collections import Counter
 from collections.abc import Iterator
 
 from ..errors import GraftLabError
@@ -134,18 +135,26 @@ def _load(weights, folder):
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="The given buffer is not writable")
         state = {name: torch.frombuffer(t.data, dtype=DTYPES[t.dtype]).view(t.shape) for name, t in weights.items()}
-    floats = {t.dtype for t in state.values() if t.is_floating_point()}
-    if len(floats) != 1:
-        raise GraftLabError(f"the weights mix number formats: {sorted(map(str, floats))}")
-    model, info = kind.from_pretrained(None, config=config, state_dict=state, dtype=floats.pop(),
+    # Qwen3.5 stores a few small tensors in 32 bits and the rest in 16. transformers runs all of them in one format.
+    sizes = Counter()
+    for t in state.values():
+        if t.is_floating_point():
+            sizes[t.dtype] += t.numel()
+    main = sizes.most_common(1)[0][0]
+    model, info = kind.from_pretrained(None, config=config, state_dict=state, dtype=main,
                                        output_loading_info=True)
     problems = {k: sorted(map(str, v))[:3] for k, v in info.items() if v}
     if problems:
         raise GraftLabError(f"the weights do not fit the model: {problems}")
     # A loader that renamed, converted or skipped a tensor would make edits land somewhere else, so compare them all.
+    # Rounding to the model's one format is the only change allowed.
     # Parts the class leaves out on purpose, such as Qwen3.5's extra prediction head, are the exception.
     loaded, unused = model.state_dict(), kind._keys_to_ignore_on_load_unexpected or []
-    wrong = [n for n, t in state.items() if not (n in loaded and loaded[n].dtype == t.dtype and torch.equal(loaded[n], t))
+    def same(name, stored):
+        stored = stored.to(main) if stored.is_floating_point() else stored
+        return name in loaded and loaded[name].dtype == stored.dtype and torch.equal(loaded[name].cpu(), stored)
+
+    wrong = [n for n, t in state.items() if not same(n, t)
              and (n in loaded or not any(re.search(pattern, n) for pattern in unused))]
     if wrong:
         raise GraftLabError(f"{len(wrong)} tensors were not loaded as stored, for example {wrong[0]}")

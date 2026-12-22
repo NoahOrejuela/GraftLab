@@ -15,7 +15,7 @@ if READY:
 
     from graftlab.adapters.hf import Adapter
 
-from graftlab import checkpoint, edits
+from graftlab import checkpoint, dtypes, edits
 from graftlab.edits import Artifacts, UnitRule, Workbench
 from graftlab.errors import GraftLabError
 from graftlab.harness import Run
@@ -129,6 +129,18 @@ class Qwen35(Case):
         self.assertNotEqual(list(Adapter(bench.current, path, SETTINGS).logprobs(self.PROMPTS)), before)
         bench.revert()
         self.assertEqual(list(Adapter(bench.current, path, SETTINGS).logprobs(self.PROMPTS)), before)
+
+    def test_a_few_32_bit_tensors_run_as_transformers_runs_them(self):
+        path = make(self.folder / "m")
+        weights = dict(checkpoint.load(path))
+        name = "model.layers.0.linear_attn.norm.weight"
+        values = [v * 1.0007 for v in weights[name].values()]   # values that need more than 16 bits
+        weights[name] = checkpoint.Tensor("F32", weights[name].shape, dtypes.encode("F32", values))
+        checkpoint.save(weights, path / "model.safetensors", {"format": "pt"})
+        theirs = transformers.Qwen3_5ForCausalLM.from_pretrained(path, dtype="auto")
+        ours = Adapter(checkpoint.load(path), path, SETTINGS)
+        for key, value in theirs.state_dict().items():
+            self.assertTrue(torch.equal(value, ours.model.state_dict()[key]), key)
 
     def test_weights_that_do_not_fit_are_refused(self):
         path = make(self.folder / "m")
