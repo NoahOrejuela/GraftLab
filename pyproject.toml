@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "graftlab"
+description = "A small model neurosurgery suite"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "NoahOrejuela" }]
+dependencies = []           # the core uses the standard library only
+dynamic = ["version"]
+
+[project.optional-dependencies]
+models = ["torch", "transformers"]   # to run real models
+
+[tool.setuptools]
+packages = ["graftlab", "graftlab.adapters"]
+
+[tool.setuptools.dynamic]
+version = { attr = "graftlab.__version__" }
