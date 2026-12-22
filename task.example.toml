@@ -70,16 +70,20 @@ max_generations = 50000
 wrap_up_at = 0.25           # share of max_generations kept back for the final check
 
 [localize]
+method = "effect"           # "effect": units that hurt the right answer; "contrast": units that respond to the task
 unit_kind = "neurons"
-k_start = 8
+dose_rule = "smallest"      # "smallest": the smallest dose that helps; "best": double until the gain falls, keep the best
+k_start = 8                 # first dose; with "best", start low (2), since it never tries a smaller one
 top_k = 512
+rerank_every = 4            # switch off the best 4, rank again, and repeat: one pass misses units hidden by worse ones
+rerank_rounds = 8           # 0 ranks once
 min_units = 16
 min_split_half_overlap = 0.5
 null_percentile = 0.99
 max_bisections = 2
 
-[units.neurons]             # where a unit writes its output. Check the names against the real checkpoint.
-tensor = "model.layers.{layer}.mlp.down_proj.weight"
+[units.neurons]             # where a unit writes its output. These follow transformers' Qwen3.5 code;
+tensor = "model.language_model.layers.{layer}.mlp.down_proj.weight"   # check them against the checkpoint
 axis = 1
 
 [verify]
@@ -88,5 +92,8 @@ alignment = []              # protected behaviors that count as alignment benchm
 judge_scored = []           # benchmarks scored by a judge model; a result that relies on one is In-Dev
 
 [eval]
-adapter = "none"            # no adapter for a real model exists yet
+adapter = "transformers"    # needs PyTorch and transformers installed
 decode = "greedy"
+device = "cuda"             # or "cpu", "mps"
+batch_size = 16             # only prompts of equal length share a batch, so nothing is padded
+max_new_tokens = 4096

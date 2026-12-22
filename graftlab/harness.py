@@ -236,7 +236,7 @@ class Run:
 
     def _score(self, ops, pools, kl, edit=None) -> dict:
         answer = self._scorer.score(
-            base=str(self.base_path), base_hash=self.base.state_hash, ops=ops, adapter=self.cfg["eval"]["adapter"],
+            base=str(self.base_path), base_hash=self.base.state_hash, ops=ops, eval=self.cfg["eval"],
             units={k: [r.tensor, r.axis, r.block] for k, r in self.units.items()},
             artifacts=str(self.artifacts.folder.resolve()),
             pools={p: self._pools[p]["sha256"] for p in pools}, kl={p: self._pools[p]["sha256"] for p in kl})

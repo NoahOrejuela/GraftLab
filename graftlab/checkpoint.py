@@ -90,7 +90,7 @@ def load(path: str | os.PathLike) -> Weights:
     files = sorted(path.glob("*.safetensors")) if path.is_dir() else [path]
     if not files:
         raise CheckpointError(f"no .safetensors file in {path}")
-    config = (path if path.is_dir() else path.parent) / "config.json"
+    config = folder_of(path) / "config.json"
     if config.exists() and json.loads(config.read_text()).get("quantization_config"):
         raise CheckpointError("the checkpoint is quantized; edits need the original float weights")
     tensors: dict[str, Tensor] = {}
@@ -100,6 +100,12 @@ def load(path: str | os.PathLike) -> Weights:
                 raise CheckpointError(f"tensor {name} appears in two files")
             tensors[name] = tensor
     return Weights(tensors)
+
+
+def folder_of(path: str | os.PathLike) -> Path:
+    """The folder that holds a checkpoint's config and tokenizer."""
+    path = Path(path)
+    return path if path.is_dir() else path.parent
 
 
 def save(weights: Mapping[str, Tensor], path: str | os.PathLike, metadata: dict[str, str] | None = None) -> None:

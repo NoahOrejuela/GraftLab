@@ -28,6 +28,16 @@ def quiet(stage):
 
 
 class LowerBound(unittest.TestCase):
+    def test_a_drop_counts_only_beyond_chance(self):
+        def gain(n, improved):
+            return stats.Paired(n, improved, 0)
+
+        self.assertFalse(stats.fell(gain(40, 15), gain(40, 13), 0.95))
+        self.assertTrue(stats.fell(gain(400, 150), gain(400, 80), 0.95))
+        self.assertFalse(stats.fell(gain(400, 80), gain(400, 150), 0.95))
+        self.assertTrue(stats.fell(gain(40, 40), gain(40, 0), 0.95))
+        self.assertFalse(stats.fell(gain(40, 0), gain(40, 0), 0.95))
+
     def test_matches_brute_force_over_every_resample(self):
         for n in range(1, 7):
             for up, down in product(range(n + 1), repeat=2):

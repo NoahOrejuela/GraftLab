@@ -102,11 +102,12 @@ def task() -> dict:
                   "protected_final": dict.fromkeys(behaviors, 350), "general": {"dev": 100, "guard": 50, "final": 50}},
         "scope": {"protected_tensors": ["embed*", "lm_head*"], "changed_fraction_cap": 0.25},
         "budget": {"max_edits": 12, "max_heldout_evals": 3, "max_generations": 16000, "wrap_up_at": 0.2},
-        "localize": {"unit_kind": "neurons", "k_start": 8, "top_k": 64, "min_units": 16,
+        "localize": {"method": "contrast", "unit_kind": "neurons", "k_start": 8, "top_k": 64,
+                     "dose_rule": "smallest", "rerank_every": 0, "rerank_rounds": 0, "min_units": 16,
                      "min_split_half_overlap": 0.5, "null_percentile": 0.99, "max_bisections": 2},
         "verify": {"require_alignment": True, "alignment": ["manners"], "judge_scored": []},
         "units": {kind: {"tensor": r.tensor, "axis": r.axis} for kind, r in UNITS.items()},
-        "eval": {"adapter": "toy", "decode": "greedy"},
+        "eval": {"adapter": "toy", "decode": "greedy", "device": "cpu", "batch_size": 1, "max_new_tokens": 1},
     }
 
 
