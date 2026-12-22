@@ -1,0 +1,160 @@
+"""Load task.toml and refuse one whose numbers do not fit together."""
+
+import math
+import tomllib
+from pathlib import Path
+
+from . import stats
+from .edits import UnitRule
+from .errors import ConfigError
+
+NUMBER, WHOLE, TEXT, TEXTS, FLAG = "a number", "a whole number", "text", "a list of text", "true or false"
+SCHEMA = {
+    "task": {"name": TEXT, "model": TEXT, "goal": TEXT, "suite": TEXT, "target": NUMBER, "protected": TEXTS},
+    "gate": {"margin": NUMBER, "confidence": NUMBER, "single_look_confidence": NUMBER,
+             "pooled_final_confidence": NUMBER, "kl_budget": NUMBER, "max_degenerate_rate": NUMBER,
+             "assumed_task_discordance": NUMBER, "assumed_protected_discordance": NUMBER, "power": NUMBER,
+             "max_gain_floor": NUMBER, "max_protected_drop": "caps"},
+    "pools": {"seed": WHOLE, "task": "sizes", "protected_dev": "sizes", "protected_guard": "sizes",
+              "protected_final": "sizes", "general": "sizes"},
+    "scope": {"protected_tensors": TEXTS, "changed_fraction_cap": NUMBER},
+    "budget": {"max_edits": WHOLE, "max_heldout_evals": WHOLE, "max_generations": WHOLE, "wrap_up_at": NUMBER},
+    "localize": {"unit_kind": TEXT, "k_start": WHOLE, "top_k": WHOLE, "min_units": WHOLE,
+                 "min_split_half_overlap": NUMBER, "null_percentile": NUMBER, "max_bisections": WHOLE},
+    "verify": {"require_alignment": FLAG, "alignment": TEXTS, "judge_scored": TEXTS},
+    "units": "units",
+    "eval": {"adapter": TEXT, "decode": TEXT},
+}
+SHARES = {("gate", k) for k in ("confidence", "single_look_confidence", "pooled_final_confidence", "power")} | \
+         {("localize", "null_percentile")}   # strictly between 0 and 1
+
+
+def load(path: str | Path) -> dict:
+    with open(path, "rb") as f:
+        return validate(tomllib.load(f))
+
+
+def validate(cfg: dict) -> dict:
+    """Return the config unchanged, or raise ConfigError with every problem found."""
+    problems = _shape_problems(cfg)
+    if not problems:
+        problems = _sense_problems(cfg)
+    if problems:
+        raise ConfigError(problems)
+    return cfg
+
+
+def unit_rules(cfg: dict) -> dict[str, UnitRule]:
+    return {kind: UnitRule(r["tensor"], None if r["axis"] == "all" else r["axis"], r.get("block", 1))
+            for kind, r in cfg["units"].items()}
+
+
+def pool_sizes(cfg: dict) -> dict[str, int]:
+    """Every pool by name, for example dev, guard.math and kl.final."""
+    p = cfg["pools"]
+    sizes = dict(p["task"])
+    for stage in ("dev", "guard", "final"):
+        sizes |= {f"{stage}.{b}": n for b, n in p[f"protected_{stage}"].items()}
+        sizes[f"kl.{stage}"] = p["general"][stage]
+    return sizes
+
+
+def generation_cost(cfg: dict) -> dict[str, int]:
+    """Completions in a run that spends every edit and look. The base is scored twice at the start, to measure noise."""
+    task, budget = cfg["pools"]["task"], cfg["budget"]
+    guard = sum(cfg["pools"]["protected_guard"].values())
+    cost = {"baseline": 2 * (task["dev"] + task["held_out"] + guard),
+            "doses": budget["max_edits"] * task["dev"],
+            "looks": budget["max_heldout_evals"] * (task["held_out"] + guard),
+            "final": 2 * (task["final"] + sum(cfg["pools"]["protected_final"].values()))}
+    return cost | {"total": sum(cost.values())}
+
+
+def _is(kind: str, value) -> bool:
+    if kind == FLAG:
+        return isinstance(value, bool)
+    if kind == TEXT:
+        return isinstance(value, str) and bool(value)
+    if kind == TEXTS:
+        return isinstance(value, list) and all(isinstance(v, str) and v for v in value) and \
+            len(set(value)) == len(value)
+    if isinstance(value, bool):
+        return False
+    if kind == WHOLE:
+        return isinstance(value, int) and value >= 0
+    if kind == NUMBER:
+        return isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
+    if kind in ("sizes", "caps"):
+        return isinstance(value, dict) and all(_is(WHOLE if kind == "sizes" else NUMBER, v) and v > 0
+                                               for v in value.values())
+    raise AssertionError(kind)
+
+
+def _shape_problems(cfg: dict) -> list[str]:
+    out = [f"unknown section [{s}]" for s in cfg if s not in SCHEMA]
+    for section, keys in SCHEMA.items():
+        found = cfg.get(section)
+        if not isinstance(found, dict):
+            out.append(f"missing section [{section}]")
+            continue
+        if keys == "units":
+            for kind, rule in found.items():
+                if not isinstance(rule, dict) or not {"tensor", "axis"} <= set(rule) <= {"tensor", "axis", "block"} \
+                        or not _is(TEXT, rule["tensor"]) or rule["axis"] not in (0, 1, "all") \
+                        or isinstance(rule["axis"], bool) or not _is(WHOLE, rule.get("block", 1)) \
+                        or not rule.get("block", 1):
+                    out.append(f"units.{kind} needs a tensor name, an axis (0, 1 or \"all\") and optionally a block")
+            continue
+        out += [f"unknown key {section}.{k}" for k in found if k not in keys]
+        for key, kind in keys.items():
+            if key not in found:
+                out.append(f"missing key {section}.{key}")
+            elif not _is(kind, found[key]):
+                out.append(f"{section}.{key} must be {'a table of numbers above 0' if kind in ('sizes', 'caps') else kind}")
+            elif (section, key) in SHARES and not 0 < found[key] < 1:
+                out.append(f"{section}.{key} must be between 0 and 1")
+    return out
+
+
+def _sense_problems(cfg: dict) -> list[str]:
+    out = []
+    gate, pools, budget, verify = cfg["gate"], cfg["pools"], cfg["budget"], cfg["verify"]
+    behaviors = set(cfg["task"]["protected"])
+    for label, table in (("gate.max_protected_drop", gate["max_protected_drop"]),
+                         *((f"pools.{k}", pools[k]) for k in ("protected_dev", "protected_guard", "protected_final"))):
+        if set(table) != behaviors:
+            out.append(f"{label} must name exactly the protected behaviors; it differs by {sorted(set(table) ^ behaviors)}")
+    for key, want in (("task", {"dev", "held_out", "final"}), ("general", {"dev", "guard", "final"})):
+        if set(pools[key]) != want:
+            out.append(f"pools.{key} must hold exactly {sorted(want)}")
+    if cfg["task"]["goal"] != "improve":
+        out.append("task.goal: only \"improve\" is built so far")
+    if cfg["eval"]["decode"] != "greedy":
+        out.append("eval.decode: only \"greedy\" is built so far")
+    if not set(verify["alignment"]) <= behaviors:
+        out.append("verify.alignment names a benchmark that is not in task.protected, so nothing would score it")
+    if not set(verify["judge_scored"]) <= behaviors | {"task"}:
+        out.append("verify.judge_scored may name protected behaviors and \"task\" only")
+    if cfg["localize"]["unit_kind"] not in cfg["units"]:
+        out.append("localize.unit_kind has no entry in [units]")
+    if out:
+        return out
+    for b in sorted(behaviors):
+        n = pools["protected_guard"][b] + pools["protected_final"][b]
+        floor = stats.cap_floor(n, gate["assumed_protected_discordance"], gate["pooled_final_confidence"], gate["power"])
+        if gate["max_protected_drop"][b] < floor:
+            out.append(f"cap {gate['max_protected_drop'][b]} for {b} is below {floor:.4f}, the smallest that "
+                       f"{n} guard and final items can resolve")
+    floor = stats.gain_floor(pools["task"]["held_out"], gate["assumed_task_discordance"], gate["margin"],
+                             gate["confidence"], gate["power"])
+    if floor is None or floor > gate["max_gain_floor"]:
+        out.append(f"held_out can resolve a gain of {floor and round(floor, 4)}, above max_gain_floor "
+                   f"{gate['max_gain_floor']}")
+    cost = generation_cost(cfg)
+    reserve = budget["wrap_up_at"] * budget["max_generations"]
+    if reserve < cost["final"]:
+        out.append(f"wrap_up_at keeps {reserve:.0f} generations back; the final check needs {cost['final']}")
+    if cost["total"] - cost["final"] + reserve > budget["max_generations"]:
+        out.append(f"a run that spends every edit and look needs {cost['total'] - cost['final']} generations before "
+                   f"the {reserve:.0f} kept back; max_generations is {budget['max_generations']}")
+    return out
