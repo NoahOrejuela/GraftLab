@@ -29,7 +29,6 @@ SCHEMA = {
     "eval": {"adapter": TEXT, "decode": TEXT, "device": TEXT, "batch_size": WHOLE, "max_new_tokens": WHOLE},
 }
 OPTIONAL = ("removal",)
-SHORTLIST = 8   # trials of a removal search that are also scored on the protected behaviors' dev items
 SHARES = {("gate", k) for k in ("confidence", "single_look_confidence", "pooled_final_confidence", "power")} | \
          {("localize", "null_percentile")}   # strictly between 0 and 1
 
@@ -72,8 +71,8 @@ def generation_cost(cfg: dict) -> dict[str, int]:
     guard = sum(cfg["pools"]["protected_guard"].values())
     cost = {"baseline": 2 * (task["dev"] + task["held_out"] + guard),
             "doses": budget["max_edits"] * task["dev"],
-            "search": (cfg["removal"]["trials"] + 1) * task["dev"] + (SHORTLIST + 1) * sum(
-                cfg["pools"]["protected_dev"].values()) if "removal" in cfg else 0,
+            "search": (cfg["removal"]["trials"] + 1) * (task["dev"] + sum(
+                cfg["pools"]["protected_dev"].values())) if "removal" in cfg else 0,
             "looks": budget["max_heldout_evals"] * (task["held_out"] + guard),
             "final": 2 * (task["final"] + sum(cfg["pools"]["protected_final"].values()))}
     return cost | {"total": sum(cost.values())}

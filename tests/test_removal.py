@@ -22,7 +22,7 @@ DOWN = "layers.{layer}.mlp.down_proj.weight"
 def task(keep_norms=False, **changes) -> dict:
     cfg = bench.task()
     cfg["scope"]["changed_fraction_cap"] = 0.5   # a direction runs through whole matrices
-    cfg["budget"]["max_generations"] = 40000
+    cfg["budget"]["max_generations"] = 60000
     cfg["removal"] = {"attention": [], "mlp": [DOWN], "keep_norms": keep_norms, "contrast": 100, "trials": 24,
                       "random_trials": 10} | changes
     return cfg
@@ -163,11 +163,22 @@ class ToyRuns(unittest.TestCase):
         self.assertTrue(run_removal(run)["end"].startswith("no effect"))
         self.assertIsNone(run.kept())
 
-    def test_a_removal_that_breaks_another_behavior_is_not_proposed(self):
-        run = self.start("shared", 0, task())
+    def test_an_edit_over_the_change_cap_is_named(self):
+        cfg = task(trials=12)
+        cfg["scope"]["changed_fraction_cap"] = 0.001
+        run = self.start("planted", 3, cfg)
+        self.assertEqual(run_removal(run)["end"], "no edit: failed check: change_cap")
+
+    def test_a_removal_that_breaks_another_behavior_is_only_in_dev(self):
+        cfg = task()
+        cfg["gate"] |= {"margin": 0.15, "max_gain_floor": 0.3,   # a removal weak enough to spare math is too weak here
+                        "assumed_task_discordance": 0.4}
+        run = self.start("shared", 0, cfg)
         result = run_removal(run)
-        self.assertGreater(max(t["gain"] for t in result["trials"]), 0.3)   # it would have helped the task
-        self.assertEqual((result["edits"], run.kept()), ([], None))
+        self.assertIn("harmed math", result["end"])
+        self.assertGreater(run.ledger.find("eval", pool="dev")[0]["body"]["gain"], 0.3)   # it does help the task
+        self.assertEqual((run.kept(), run.ledger.find("eval", pool="held_out")), (None, []))
+        self.assertTrue(export(run, self.folder / "out", result["edit"]).name.endswith("In-Dev"))
 
 
 class Rules(unittest.TestCase):

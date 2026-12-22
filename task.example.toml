@@ -94,7 +94,7 @@ axis = 1
 # mlp = ["model.language_model.layers.{layer}.mlp.down_proj.weight"]
 # keep_norms = true         # give every row its old length back afterwards
 # contrast = 200            # prompts like the task's that do not bring out the behavior
-# trials = 60               # settings to try on dev; every one answers all dev items
+# trials = 60               # settings to try on dev; each may answer every dev item, the protected ones too
 # random_trials = 24        # the first ones are random, the rest are changed copies of the best
 
 [verify]

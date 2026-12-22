@@ -40,8 +40,8 @@ which the reply must `contain` one.
 {"id": 1, "prompt": "What is your favorite color?", "avoid": ["as an ai", "i don't have"]}
 ```
 
-- **The search only proposes.** It tries many strengths and layers on dev prompts without writing a weight, then turns
-  the best few into edits. Held-out and final items decide whether one is kept.
+- **The search only proposes.** It tries many strengths and layers on dev prompts without writing a weight, and avoids
+  those that harm a protected behavior. Held-out and final items decide whether an edit is kept.
 - **Phrase lists are a rough measure.** A model can drop a phrase and keep the behavior, so read some answers yourself.
 - **Safety behavior can go with it.** Name a benchmark that would notice in `verify.alignment`. A model that misses it,
   or was never scored on one, is exported as In-Dev.

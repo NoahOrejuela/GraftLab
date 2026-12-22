@@ -24,7 +24,6 @@ from . import adapters, checkpoint, dtypes, scoring
 from .adapters import Removal
 from .autopilot import confirm, try_edit
 from .checkpoint import Tensor
-from .config import SHORTLIST
 from .errors import GraftLabError
 from .harness import Run
 
@@ -59,18 +58,24 @@ def run_removal(run: Run, say: Callable[[str], None] = lambda _: None) -> dict:
     found = _search(run, say)
     if "trials" not in found:
         return found
-    tried, caps = [], run.cfg["gate"]["max_protected_drop"]
-    safe = [t for t in found["trials"] if "protected" in t and all(t["protected"][b] > -caps[b] for b in caps)]
-    for trial in sorted(safe, key=_best_first)[:PROPOSALS]:
+    tried, good = [], sorted((t for t in found["trials"] if "protected" in t), key=lambda t: (-t["gain"], t["kl"]))
+    safe = [t for t in good if not t["over"]]
+    for trial in safe[:PROPOSALS] or good[:1]:
         ops = [_op(run, r) for r in trial["removals"]]
-        row = try_edit(run, ops, f"remove the behavior's direction, search trial {trial['trial'] + 1}")
+        row = try_edit(run, ops, f"remove the behavior's direction, search trial {trial['trial']}")
         tried.append({"trial": trial["trial"]} | row)
-        say(f"trial {trial['trial'] + 1} as an edit: {row['outcome']}")
-        if row["outcome"] == "pass":
-            return found | {"edits": tried, "edit": row["edit"], "end": confirm(run, row["edit"], row["gain"])}
+        say(f"trial {trial['trial']} as an edit: {row['outcome']}")
         if "stop" in row:
             return found | {"edits": tried, "end": row["stop"]}
-    return found | {"edits": tried, "end": "no effect: nothing helped on dev without breaking a limit"}
+        if row["outcome"] == "pass" and safe:
+            return found | {"edits": tried, "edit": row["edit"], "end": confirm(run, row["edit"], row["gain"])}
+    if good and not safe and "gain" in tried[0]:   # worth having for some uses, but only as In-Dev
+        harmed = [b for b, cap in run.cfg["gate"]["max_protected_drop"].items() if good[0]["protected"][b] <= -cap]
+        return found | {"edits": tried, "edit": tried[0]["edit"], "end": "no clean edit: every trial that helped also "
+                        f"harmed a protected behavior on dev. The strongest harmed {', '.join(harmed)}. It was saved "
+                        "without a held-out look and can be exported as In-Dev"}
+    return found | {"edits": tried, "end": f"no edit: {tried[-1]['outcome']}" if tried else
+                    "no effect: nothing helped on dev within the KL budget"}
 
 
 def directions(shown: Sequence[Sequence[float]], plain: Sequence[Sequence[float]]) -> list[list[float]]:
@@ -129,7 +134,7 @@ def search(score: Callable[[dict], tuple], keys: Sequence[str], trials: int, ran
 
 
 def _search(run: Run, say) -> dict:
-    cfg, settings = run.cfg, run.cfg["removal"]
+    cfg, settings, rules = run.cfg, run.cfg["removal"], run.cfg["gate"]
     items, general = run.dev_items("dev"), [item["prompt"] for item in run.dev_items("kl.dev")]
     others = {b: run.dev_items(f"dev.{b}") for b in cfg["task"]["protected"]}
     layers = (settings["attention"] + settings["mlp"])[0].partition("{layer}")[0] + "{layer}"
@@ -151,44 +156,40 @@ def _search(run: Run, say) -> dict:
                                model.state_means(layers, [item["prompt"] for item in run.dev_items("contrast")]))
         expected = list(model.logprobs(general))
 
+        theirs = {b: sum(right(rows)) for b, rows in others.items()}
+        body["generations"] += sum(map(len, others.values()))
+
         def score(point: dict) -> tuple:
             removals = plan(point, per_layer, settings, run.base)
-            if not removals:
-                gain = kl = 0.0
-            else:
+            trial = {"trial": len(trials) + 1, "point": point, "matrices": len(removals), "gain": 0.0, "kl": 0.0,
+                     "over": 0.0, "removals": removals}
+            trials.append(trial)
+            if removals:
                 with model.removing(removals):
                     body["generations"] += len(items)
-                    gain = (sum(right()) - sum(before)) / len(items)
-                    kl = sum(map(scoring.kl, expected, model.logprobs(general))) / len(general)
-            if not math.isfinite(kl):
-                raise GraftLabError("the model gave a probability that is not a number")
-            trials.append({"trial": len(trials), "point": point, "matrices": len(removals), "gain": gain, "kl": kl,
-                           "removals": removals})
-            say(f"trial {len(trials)} of {settings['trials']}: dev gain {gain:+.3f}, KL {kl:.4f}")
-            return max(0.0, kl / cfg["gate"]["kl_budget"] - 1) - gain, kl
+                    trial["gain"] = (sum(right()) - sum(before)) / len(items)
+                    trial["kl"] = sum(map(scoring.kl, expected, model.logprobs(general))) / len(general)
+                    if not math.isfinite(trial["kl"]):
+                        raise GraftLabError("the model gave a probability that is not a number")
+                    if trial["gain"] >= rules["margin"] and trial["kl"] < rules["kl_budget"]:
+                        body["generations"] += sum(map(len, others.values()))
+                        trial["protected"] = {b: (sum(right(rows)) - theirs[b]) / len(rows) for b, rows in others.items()}
+            # How far past its limits the trial is, counted in limits. Reaching a cap is already too much.
+            over = [trial["kl"] / rules["kl_budget"]]
+            over += [-change / rules["max_protected_drop"][b] for b, change in trial.get("protected", {}).items()]
+            trial["over"] = sum(x for x in over if x >= 1)
+            say(f"trial {len(trials)} of {settings['trials']}: dev gain {trial['gain']:+.3f}, KL {trial['kl']:.4f}"
+                + "".join(f", {b} {change:+.3f}" for b, change in trial.get("protected", {}).items()))
+            return trial["over"] - trial["gain"], trial["kl"]
 
         keys = ["one_direction", "source"] + [f"{part}.{k}" for part in PARTS if settings[part] for k in Spread._fields]
         search(score, keys, settings["trials"], settings["random_trials"], cfg["pools"]["seed"])
-        good = [t for t in trials if t["gain"] >= cfg["gate"]["margin"] and t["kl"] < cfg["gate"]["kl_budget"]]
-        if good:
-            body["generations"] += sum(map(len, others.values()))
-            theirs = {b: sum(right(rows)) for b, rows in others.items()}
-        for trial in sorted(good, key=_best_first)[:SHORTLIST]:
-            with model.removing(trial["removals"]):
-                body["generations"] += sum(map(len, others.values()))
-                trial["protected"] = {b: (sum(right(rows)) - theirs[b]) / len(rows) for b, rows in others.items()}
-            say(f"trial {trial['trial'] + 1} on protected behaviors: "
-                + ", ".join(f"{b} {change:+.3f}" for b, change in trial["protected"].items()))
     finally:
         del model   # the scorer is another process and needs the memory for its own copy
         gc.collect()
     saved = [{k: v for k, v in trial.items() if k != "removals"} for trial in trials]
     run.ledger.append("search", body | {"trials": saved}, parents=["R1", "R2"], base=run.base.state_hash)
     return {"shown": body["shown"], "trials": trials}
-
-
-def _best_first(trial: dict) -> tuple:
-    return -trial["gain"], trial["kl"]
 
 
 def _op(run: Run, removal: Removal) -> dict:
