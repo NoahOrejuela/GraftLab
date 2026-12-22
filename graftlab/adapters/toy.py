@@ -47,6 +47,9 @@ class Adapter:
     def logprobs(self, prompts):
         return [log_softmax(self._forward(prompt)[0]) for prompt in prompts]
 
+    def close(self):
+        pass
+
     def unit_effects(self, rule, items, weights):
         raise NotImplementedError("the toy model computes no gradients; use localize.method = \"contrast\"")
 

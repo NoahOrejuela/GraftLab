@@ -119,12 +119,9 @@ def check(weights: Weights, ops: Sequence[Mapping], units: Mapping[str, UnitRule
     changed = 0
     for name in touched:
         old, new = weights[name], edited[name]
-        count = dtypes.count_different(old.dtype, bytes(old.data), bytes(new.data))
+        count, distance = dtypes.difference(old.dtype, bytes(old.data), bytes(new.data))
         changed += count
-        before, after = old.values(), new.values()
-        norm = math.hypot(*before)
-        distance = math.dist(before, after)
-        report["moved"][name] = {"changed": count, "relative_distance": distance / norm if norm else None}
+        report["moved"][name] = {"changed": count, "relative_distance": distance / old.norm if old.norm else None}
     fraction = changed / weights.parameters
     note("no_op", changed > 0, "" if changed else "the edit changes nothing")
     note("change_cap", fraction <= changed_fraction_cap, f"{fraction:.6g} of weights, cap {changed_fraction_cap:g}")

@@ -36,6 +36,9 @@ class Adapter(Protocol):
         An effect is the estimated fall in the loss on the item's right answer if the unit were switched off.
         """
 
+    def close(self) -> None:
+        """Give back the memory, on the GPU too. The scorer is another process and needs room for its own copy."""
+
 
 def get(name: str, weights: Weights, folder: Path | None, settings: dict) -> Adapter:
     if name not in NAMES:
