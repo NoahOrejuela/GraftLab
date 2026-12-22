@@ -5,7 +5,6 @@ file, so a score is always for the saved edit and not for whatever is in someone
 Give it its own system user and nobody else can read the items; `isolated` in each answer says whether that was done.
 """
 
-import gc
 import json
 import os
 import subprocess
@@ -19,7 +18,8 @@ from .edits import Artifacts, UnitRule
 from .errors import GraftLabError
 
 PACKAGE = Path(__file__).resolve().parent.parent
-PASSED_ON = ("PATH", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES", "OMP_NUM_THREADS")
+PASSED_ON = ("PATH", "LD_LIBRARY_PATH", "SYSTEMROOT", "OMP_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER",
+             "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HSA_OVERRIDE_GFX_VERSION")
 START = "import sys; sys.path.insert(0, sys.argv[1]); from graftlab.scorer import main; main()"
 
 
@@ -99,8 +99,7 @@ def _score(request: dict) -> dict:
             partial.write_text(json.dumps(_marks(model, items[pool])))
             partial.replace(cache[pool])
         expected = {pool: [array("d", row) for row in model.logprobs(rows)] for pool, rows in prompts.items()}
-        del model
-        gc.collect()
+        model.close()
     model = adapters.get(settings["adapter"], edited, source, settings)
     results = {}
     for pool, rows in items.items():
@@ -125,7 +124,8 @@ def _libraries() -> dict:
     """Versions and device of whatever the adapter loaded, since they can change an answer."""
     found = {name: sys.modules[name].__version__ for name in ("torch", "transformers") if name in sys.modules}
     if "torch" in found and sys.modules["torch"].cuda.is_available():
-        found["gpu"] = sys.modules["torch"].cuda.get_device_name()
+        cuda = sys.modules["torch"].cuda
+        found |= {"gpu": cuda.get_device_name(), "gpu_peak_gib": round(cuda.max_memory_reserved() / 2 ** 30, 1)}
     return found
 
 

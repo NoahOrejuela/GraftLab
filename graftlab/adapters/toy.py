@@ -73,6 +73,9 @@ class Adapter:
         finally:
             self.layers = kept
 
+    def close(self):
+        pass
+
     def unit_effects(self, rule, items, weights):
         raise NotImplementedError("the toy model computes no gradients; use localize.method = \"contrast\"")
 

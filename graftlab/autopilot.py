@@ -39,7 +39,7 @@ def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict
     if base["target_met"]:
         return {"end": "nothing to do: the base model already meets the target"}
     settings = run.cfg["localize"]
-    ranking = _rank(run, settings)
+    ranking = _rank(run, settings, say)
     say(f"{len(ranking['units'])} units ranked, {len(ranking['excluded'])} left out for protected behaviors")
     if unclear := _unclear(ranking, settings):
         return {"end": unclear, "ranking": ranking}
@@ -79,26 +79,29 @@ def _unclear(ranking: dict, settings: dict) -> str | None:
     return None
 
 
-def _rank(run: Run, settings: dict) -> dict:
+def _rank(run: Run, settings: dict, say) -> dict:
     rule = run.units[settings["unit_kind"]]
     protected = [f"dev.{b}" for b in run.cfg["task"]["protected"]]
     options = settings["top_k"], settings["null_percentile"], run.cfg["pools"]["seed"]
 
     def rank(off: list) -> dict:
+        say(f"ranking units, {len(off)} switched off")
         ops = _mask(off, settings["unit_kind"])
         weights = edits.build(run.base, ops, run.units, run.artifacts) if ops else run.base
         model = adapters.get(run.cfg["eval"]["adapter"], weights, checkpoint.folder_of(run.base_path), run.cfg["eval"])
-        if settings["method"] == "effect":
-            if not all("answer" in item for item in run.dev_items()):
-                raise GraftLabError("localize.method = \"effect\" needs an exact answer for every dev item")
-            return rank_by_effect(lambda items, rows: model.unit_effects(rule, items, rows), run.dev_items(),
-                                  [run.dev_items(pool) for pool in protected], *options)
+        try:
+            if settings["method"] == "effect":
+                if not all("answer" in item for item in run.dev_items()):
+                    raise GraftLabError("localize.method = \"effect\" needs an exact answer for every dev item")
+                return rank_by_effect(lambda items, rows: model.unit_effects(rule, items, rows), run.dev_items(),
+                                      [run.dev_items(pool) for pool in protected], *options)
+            return rank_units(lambda rows, groups: model.unit_sums(rule, rows, groups), prompts("dev"),
+                              prompts("kl.dev"), [prompts(pool) for pool in protected], *options)
+        finally:
+            model.close()
 
-        def prompts(pool):
-            return [item["prompt"] for item in run.dev_items(pool)]
-
-        return rank_units(lambda rows, groups: model.unit_sums(rule, rows, groups), prompts("dev"), prompts("kl.dev"),
-                          [prompts(pool) for pool in protected], *options)
+    def prompts(pool: str) -> list[str]:
+        return [item["prompt"] for item in run.dev_items(pool)]
 
     body = rank([])
     if settings["rerank_rounds"] and not _unclear(body, settings):

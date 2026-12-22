@@ -29,6 +29,9 @@ class Adapter:
     def removing(self, removals):
         raise NotImplementedError("the stub has no layers")
 
+    def close(self):
+        pass
+
     def unit_effects(self, rule, items, weights):
         raise NotImplementedError("the stub has no units")
 

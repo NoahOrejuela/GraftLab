@@ -50,6 +50,9 @@ class Adapter(Protocol):
     def removing(self, removals: Sequence[Removal]) -> AbstractContextManager[None]:
         """While open, the model answers as if these directions had been removed. The weights stay as they are."""
 
+    def close(self) -> None:
+        """Give back the memory, on the GPU too. The scorer is another process and needs room for its own copy."""
+
 
 def get(name: str, weights: Weights, folder: Path | None, settings: dict) -> Adapter:
     if name not in NAMES:

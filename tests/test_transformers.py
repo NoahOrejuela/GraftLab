@@ -4,6 +4,7 @@ import copy
 import os
 import tempfile
 import unittest
+import weakref
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from graftlab.adapters import Removal
 from graftlab.edits import Artifacts, UnitRule, Workbench
 from graftlab.errors import GraftLabError
 from graftlab.harness import Run
+from graftlab.trial import run_trial
 from tests import stubs
 from tests.stubs import judge
 
@@ -223,6 +225,37 @@ class Qwen35(Case):
                 Adapter(checkpoint.Weights(broken), path, SETTINGS)
         # Real Qwen3.5 checkpoints carry an extra prediction head that transformers leaves out.
         Adapter(checkpoint.Weights(weights | {"mtp.layers.0.mlp.down_proj.weight": weights[name]}), path, SETTINGS)
+
+
+class Trial(Case):
+    def test_the_check_passes_and_the_report_names_no_folder(self):
+        path = make(self.folder / "model", multimodal=True)
+        self.assertTrue(run_trial(path, self.folder / "out", "cpu", check_only=True, say=lambda _: None))
+        report = (self.folder / "out" / "report.txt").read_text()
+        self.assertIn("undo gave back the same weights, answers and probabilities", report)
+        self.assertNotIn(str(self.folder), report)
+
+    def test_a_failure_is_reported_without_folder_names(self):
+        path = make(self.folder / "model", multimodal=True)   # random weights cannot add
+        self.assertFalse(run_trial(path, self.folder / "out", "cpu", quick=True, say=lambda _: None))
+        report = (self.folder / "out" / "report.txt").read_text()
+        self.assertIn("FAILED: GraftLabError: the model cannot do the test task", report)
+        self.assertIn("Traceback", report)
+        self.assertNotIn(str(self.folder), report)
+
+    def test_a_missing_device_is_named(self):
+        if torch.cuda.is_available():
+            self.skipTest("this machine has a CUDA device")
+        path = make(self.folder / "model")
+        with self.assertRaisesRegex(GraftLabError, "finds no cuda device"):
+            Adapter(checkpoint.load(path), path, SETTINGS | {"device": "cuda"})
+
+    def test_close_lets_go_of_the_model(self):
+        path = make(self.folder / "model")
+        model = Adapter(checkpoint.load(path), path, SETTINGS)
+        held = weakref.ref(model.model)
+        model.close()
+        self.assertIsNone(held())
 
 
 class WholeRun(Case):

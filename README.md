@@ -18,8 +18,31 @@ python3 -m graftlab verify /tmp/graftlab-demo/run
 python3 -m tests                                # every test, one process per test class
 ```
 
-Real models also need PyTorch and transformers: `pip install torch transformers`. The adapter reads a local model
-folder; it downloads nothing and runs no code from it. Without them, its tests are skipped.
+Without PyTorch and transformers, the tests that need them are skipped.
+
+## Try a real model
+
+`graftlab trial` checks that GraftLab can run a model on your machine, then damages a copy and tries to repair it. It
+makes up its own questions, and works on Qwen3.5 checkpoints in their original float format, not quantized ones.
+
+```
+pip install torch transformers                              # on Windows, get the torch command from pytorch.org
+hf download Qwen/Qwen3.5-9B --local-dir qwen3.5-9b          # 19.3 GB
+python3 -m graftlab trial qwen3.5-9b 9b-check --check-only  # load, answer, edit, undo
+python3 -m graftlab trial qwen3.5-9b 9b-trial               # the same, then damage and repair a copy
+```
+
+Each run writes `report.txt` in its folder. It holds results, versions and the GPU's name, without your folder paths,
+so it is the file to share.
+
+- **GPU memory:** the 9B's weights take about 19 GB, so plan for a 24 GB card. One copy is held at a time. There is no
+  offloading: a model that does not fit stops with an out-of-memory error. `--device cpu` works but is slow.
+- **Disk:** the full trial writes a damaged copy as large as the model, in `9b-trial/damaged`. Delete it afterwards.
+- **Smaller first try:** `Qwen/Qwen3.5-0.8B` runs on a laptop, and `--quick` asks fewer questions.
+- **Not tested yet:** GraftLab has only been run on a CPU under Linux. NVIDIA, AMD and Apple GPUs, macOS and Windows
+  should work, but nobody has tried them. If a run fails, its report says why.
+
+The adapter reads the model folder only: it downloads nothing and runs no code from it.
 
 ## Remove a behavior's direction
 
@@ -64,6 +87,7 @@ which the reply must `contain` one.
 | `autopilot.py` | Run the loop with no driver model |
 | `removal.py` | Find a behavior's direction, search for how much of it to remove and where, and propose the best |
 | `bench.py`, `adapters/` | Toy models with planted faults, and how to run a model |
+| `trial.py` | Try a real model, damage a copy, repair it, and write a report |
 
 ## What it guarantees, and what it does not
 
@@ -79,3 +103,8 @@ which the reply must `contain` one.
   unit. Only the scores decide whether an edit is kept.
 - **A driver model is not fenced off yet.** `harness.py` enforces the rules on whoever calls it, but code running in the
   same process could go around them. That needs the tool server, which is not built.
+
+## License
+
+Copyright (C) 2026 NoahOrejuela. GraftLab is free software under the GNU Affero General Public License, version 3 or
+any later version (`AGPL-3.0-or-later`). It comes with no warranty. See [LICENSE](LICENSE).

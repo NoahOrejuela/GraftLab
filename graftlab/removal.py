@@ -13,7 +13,6 @@ The search runs on dev items and never writes a weight: the adapter corrects wha
 the best few trials become edits.
 """
 
-import gc
 import math
 import random
 from collections.abc import Callable, Sequence
@@ -185,8 +184,7 @@ def _search(run: Run, say) -> dict:
         keys = ["one_direction", "source"] + [f"{part}.{k}" for part in PARTS if settings[part] for k in Spread._fields]
         search(score, keys, settings["trials"], settings["random_trials"], cfg["pools"]["seed"])
     finally:
-        del model   # the scorer is another process and needs the memory for its own copy
-        gc.collect()
+        model.close()
     saved = [{k: v for k, v in trial.items() if k != "removals"} for trial in trials]
     run.ledger.append("search", body | {"trials": saved}, parents=["R1", "R2"], base=run.base.state_hash)
     return {"shown": body["shown"], "trials": trials}
