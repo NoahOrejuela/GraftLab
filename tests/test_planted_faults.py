@@ -121,6 +121,20 @@ class Ranking(unittest.TestCase):
     def test_halves_disagree_when_no_unit_hurts(self):
         self.assertLess(sum(self.effects(seed, [])["split_half_overlap"] for seed in range(6)) / 6, 0.2)
 
+    def test_reranking_finds_units_hidden_behind_worse_ones(self):
+        """Unit 2 shows its harm only once 0 and 1 are off, and only then does it turn out that math needs unit 3."""
+        def rank(off):
+            hidden = [0, 0] not in off or [0, 1] not in off
+            units = [[0, 0], [0, 1], [0, 3]] if hidden else [[0, 2], [0, 5]]
+            return {"units": [u for u in units if u not in off], "scores": [1.0] * 3, "null_level": 0.0,
+                    "excluded": [] if hidden else [[0, 3]], "split_half_overlap": 1.0}
+
+        self.assertEqual(rank([])["units"], [[0, 0], [0, 1], [0, 3]])
+        found = localize.rerank(rank, rank([]), 2, 2, 10)
+        self.assertEqual((found["units"], found["excluded"]), ([[0, 0], [0, 1], [0, 2], [0, 5]], [[0, 3]]))
+        self.assertEqual([r["off"] for r in found["rounds"]], [2, 4])
+        self.assertEqual(localize.rerank(rank, rank([]), 2, 0, 2)["units"], [[0, 0], [0, 1]])
+
     def test_random_labels_rarely_rank(self):
         self.assertLess(len(self.rank(4, 300, 50)["units"]), 12)
 

@@ -5,10 +5,10 @@ It uses only what a driver may use. The result is a dict whose `end` says where 
 
 from collections.abc import Callable, Iterator
 
-from . import adapters, checkpoint
+from . import adapters, checkpoint, edits
 from .errors import Refused
 from .harness import Run
-from .localize import rank_by_effect, rank_units
+from .localize import rank_by_effect, rank_units, rerank
 
 
 def doses(k_start: int, longest: int, max_bisections: int) -> Iterator[int]:
@@ -41,10 +41,8 @@ def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict
     settings = run.cfg["localize"]
     ranking = _rank(run, settings)
     say(f"{len(ranking['units'])} units ranked, {len(ranking['excluded'])} left out for protected behaviors")
-    if len(ranking["units"]) < settings["min_units"]:
-        return {"end": "no effect: too few units separate the task from general text", "ranking": ranking}
-    if ranking["split_half_overlap"] < settings["min_split_half_overlap"]:
-        return {"end": "no effect: the ranking changes with the prompt sample", "ranking": ranking}
+    if unclear := _unclear(ranking, settings):
+        return {"end": unclear, "ranking": ranking}
     table, end = _climb(run, ranking["units"], settings, say)
     passed = [row for row in table if row["outcome"] == "pass"]
     result = {"ranking": ranking, "doses": table}
@@ -69,24 +67,46 @@ def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict
                      f"not confirmed: {', '.join(final['failed'])}"}
 
 
+def _unclear(ranking: dict, settings: dict) -> str | None:
+    if len(ranking["units"]) < settings["min_units"]:
+        return "no effect: too few units separate the task from general text"
+    if ranking["split_half_overlap"] < settings["min_split_half_overlap"]:
+        return "no effect: the ranking changes with the prompt sample"
+    return None
+
+
 def _rank(run: Run, settings: dict) -> dict:
-    model = adapters.get(run.cfg["eval"]["adapter"], run.base, checkpoint.folder_of(run.base_path), run.cfg["eval"])
     rule = run.units[settings["unit_kind"]]
+    protected = [f"dev.{b}" for b in run.cfg["task"]["protected"]]
+    options = settings["top_k"], settings["null_percentile"], run.cfg["pools"]["seed"]
 
-    def prompts(pool):
-        return [item["prompt"] for item in run.dev_items(pool)]
+    def rank(off: list) -> dict:
+        ops = _mask(off, settings["unit_kind"])
+        weights = edits.build(run.base, ops, run.units, run.artifacts) if ops else run.base
+        model = adapters.get(run.cfg["eval"]["adapter"], weights, checkpoint.folder_of(run.base_path), run.cfg["eval"])
+        if settings["method"] == "effect":
+            return rank_by_effect(lambda items, rows: model.unit_effects(rule, items, rows), run.dev_items(),
+                                  [run.dev_items(pool) for pool in protected], *options)
 
-    if settings["method"] == "effect":
-        body = rank_by_effect(lambda items, weights: model.unit_effects(rule, items, weights), run.dev_items(),
-                              [run.dev_items(f"dev.{b}") for b in run.cfg["task"]["protected"]], settings["top_k"],
-                              settings["null_percentile"], run.cfg["pools"]["seed"])
-    else:
-        body = rank_units(lambda rows, groups: model.unit_sums(rule, rows, groups), prompts("dev"), prompts("kl.dev"),
-                          [prompts(f"dev.{b}") for b in run.cfg["task"]["protected"]], settings["top_k"],
-                          settings["null_percentile"], run.cfg["pools"]["seed"])
+        def prompts(pool):
+            return [item["prompt"] for item in run.dev_items(pool)]
+
+        return rank_units(lambda rows, groups: model.unit_sums(rule, rows, groups), prompts("dev"), prompts("kl.dev"),
+                          [prompts(pool) for pool in protected], *options)
+
+    body = rank([])
+    if settings["rerank_rounds"] and not _unclear(body, settings):
+        body = rerank(rank, body, settings["rerank_every"], settings["rerank_rounds"], settings["top_k"])
     body["method"] = settings["method"]
     run.ledger.append("ranking", body, parents=["R1", "R2"], base=run.base.state_hash)
     return body
+
+
+def _mask(units: list, kind: str) -> list[dict]:
+    by_layer: dict[int, list[int]] = {}
+    for layer, unit in units:
+        by_layer.setdefault(layer, []).append(unit)
+    return [{"op": "mask_units", "kind": kind, "layer": layer, "ids": ids} for layer, ids in sorted(by_layer.items())]
 
 
 def _climb(run: Run, units: list, settings: dict, say) -> tuple[list[dict], str | None]:
@@ -94,15 +114,10 @@ def _climb(run: Run, units: list, settings: dict, say) -> tuple[list[dict], str 
     schedule = doses(settings["k_start"], len(units), settings["max_bisections"])
     k = next(schedule)
     while True:
-        by_layer: dict[int, list[int]] = {}
-        for layer, unit in units[:k]:
-            by_layer.setdefault(layer, []).append(unit)
-        ops = [{"op": "mask_units", "kind": settings["unit_kind"], "layer": layer, "ids": ids}
-               for layer, ids in sorted(by_layer.items())]
         row = {"dose": k}
         table.append(row)
         try:
-            edit = run.propose_edit(ops, f"mask the top {k} units")
+            edit = run.propose_edit(_mask(units[:k], settings["unit_kind"]), f"mask the top {k} units")
             row["edit"] = edit["edit"]
             if not edit["body"]["check"]["ok"]:
                 row["outcome"] = "failed check: " + ", ".join(edit["body"]["check"]["failed"])

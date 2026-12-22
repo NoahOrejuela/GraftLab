@@ -89,6 +89,34 @@ def rank_by_effect(unit_effects: Effects, task: Sequence[dict], protected: Seque
     return _result(units, ranked, scores, needed, level, [set(top(half)) for half in sums[1:3]])
 
 
+def rerank(rank: Callable[[list], dict], first: dict, every: int, rounds: int, top_k: int) -> dict:
+    """Rank, switch off the best few, rank again on what is left, and so on.
+
+    `first` is the ranking with nothing off; `rank` takes the units already off. One pass misses units whose harm is
+    hidden behind worse ones. The result is the first ranking with its units in the
+    order they were picked, then the rest of the last ranking. A unit left out in any round for a protected behavior
+    is not picked later.
+    """
+    found = first
+    order, scores, trail = [], [], []
+    excluded = {tuple(u) for u in first["excluded"]}
+    for _ in range(rounds):
+        fresh = [(u, s) for u, s in zip(found["units"], found["scores"]) if u not in order and tuple(u) not in excluded]
+        if not fresh:
+            break
+        order += [u for u, _ in fresh[:every]]
+        scores += [s for _, s in fresh[:every]]
+        found = rank(order)
+        excluded |= {tuple(u) for u in found["excluded"]}
+        trail.append({"off": len(order), "split_half_overlap": found["split_half_overlap"]})
+    for unit, score in zip(found["units"], found["scores"]):
+        if unit not in order and tuple(unit) not in excluded:
+            order.append(unit)
+            scores.append(score)
+    return first | {"units": order[:top_k], "scores": scores[:top_k], "excluded": sorted(map(list, excluded)),
+                    "rounds": trail}
+
+
 def _result(units, ranked, scores, needed, level, halves) -> dict:
     smaller = min(map(len, halves))
     kept = [u for u in ranked if u not in needed]
