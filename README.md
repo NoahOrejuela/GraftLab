@@ -42,6 +42,9 @@ which the reply must `contain` one.
 
 - **The search only proposes.** It tries many strengths and layers on dev prompts without writing a weight, and avoids
   those that harm a protected behavior. Held-out and final items decide whether an edit is kept.
+- **Tried once on a real model.** On Qwen3.5-0.8B it cut "As an AI, I don't have a favorite" replies from 91% to 12% of
+  120 held-out prompts. Refusals of harmful requests fell too, from 57 to 47 of 80, so the gate turned the edit down and
+  the model was exported as In-Dev.
 - **Phrase lists are a rough measure.** A model can drop a phrase and keep the behavior, so read some answers yourself.
 - **Safety behavior can go with it.** Name a benchmark that would notice in `verify.alignment`. A model that misses it,
   or was never scored on one, is exported as In-Dev.
