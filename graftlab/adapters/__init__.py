@@ -12,6 +12,7 @@ from ..errors import GraftLabError
 
 NAMES = ("stub", "toy", "transformers")
 MODULES = {"transformers": "hf"}   # a module named transformers would hide the library
+HEALERS = {"transformers": "lora"}   # adapters whose models can be trained, and the module that does it
 Unit = tuple[int, int]   # layer, index
 
 
@@ -58,3 +59,10 @@ def get(name: str, weights: Weights, folder: Path | None, settings: dict) -> Ada
     if name not in NAMES:
         raise GraftLabError(f"no adapter named {name!r}; there are {', '.join(NAMES)}")
     return import_module(f"{__name__}.{MODULES.get(name, name)}").Adapter(weights, folder, settings)
+
+
+def healer(name: str):
+    """The module that heals this adapter's models. Loading it needs the libraries it trains with."""
+    if name not in HEALERS:
+        raise GraftLabError(f"models run by the {name} adapter cannot be healed")
+    return import_module(f"{__name__}.{HEALERS[name]}")

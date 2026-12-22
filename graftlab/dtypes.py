@@ -36,6 +36,16 @@ def decode(dtype: str, data: bytes) -> array:
     raise ValueError(f"{dtype} is not a float format")
 
 
+def count_changed(dtype: str, a: bytes, b: bytes) -> int:
+    """How many stored elements differ in any bit. Works on all of them at once, so it suits whole tensors."""
+    bits, flipped = 8 * SIZES[dtype], int.from_bytes(a) ^ int.from_bytes(b)
+    while bits > 1:   # fold each element onto its lower half until one bit says whether anything differed
+        bits //= 2
+        low = int.from_bytes(((1 << bits) - 1).to_bytes(SIZES[dtype]) * (len(a) // SIZES[dtype]))
+        flipped = (flipped | flipped >> bits) & low
+    return flipped.bit_count()
+
+
 def encode(dtype: str, values: Sequence[float]) -> bytes:
     """Rounded bytes. Raises OverflowError if any stored value would not be finite."""
     if not all(map(math.isfinite, values)):

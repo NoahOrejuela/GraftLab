@@ -41,7 +41,7 @@ def random_weights(rng, dtype="BF16"):
 
 def random_op(rng, artifacts):
     layer = rng.randrange(2)
-    kind = rng.choice(list(edits.OPS))
+    kind = rng.choice([op for op in edits.OPS if op != "replace"])   # it needs the tensor it replaces
     name = f"layers.{layer}.{rng.choice(['down', 'out'])}"
     if kind == "scale":
         return {"op": kind, "tensor": name, "factor": rng.uniform(-2, 2)}
@@ -99,6 +99,15 @@ class Formats(unittest.TestCase):
             want = bits if below < above else bits + 1 if above < below else bits + (bits & 1)
             self.assertEqual(got, want, x.hex())
             self.assertEqual(struct.unpack("<H", dtypes.encode("BF16", [-x]))[0], want | 0x8000)
+
+    def test_both_counts_of_changed_elements_agree(self):
+        rng = random.Random(5)
+        for dtype, size in dtypes.FLOATS.items():
+            a = rng.randbytes(size * 300)
+            b = b"".join(rng.choice([a[i:i + size], a[i:i + size - 1] + bytes([a[i + size - 1] ^ 128]),
+                                     bytes([a[i] ^ 1]) + a[i + 1:i + size]]) for i in range(0, len(a), size))
+            want = sum(a[i:i + size] != b[i:i + size] for i in range(0, len(a), size))
+            self.assertEqual(dtypes.count_changed(dtype, a, b), want)
 
     def test_values_that_do_not_fit_are_refused(self):
         for dtype, value in (("BF16", 3.4e38), ("F32", 1e39), ("F16", 7e4), ("F64", math.inf), ("BF16", math.nan)):
@@ -219,11 +228,14 @@ class Ops(unittest.TestCase):
         self.assertEqual(self.run_op(op="orth", tensor=name, direction=side, axis=1), [0, 2, 3, 4, 0, 6, 7, 8])
         ones = self.store.add(Tensor("F64", (2, 4), struct.pack("<8d", *[1] * 8)))
         self.assertEqual(self.run_op(op="delta", tensor=name, delta=ones, strength=-1), [0, 1, 2, 3, 4, 5, 6, 7])
+        was = "sha256:" + self.w[name].digest
+        self.assertEqual(self.run_op(op="replace", tensor=name, before=was, value=ones), [1] * 8)
 
     def test_each_bad_edit_fails_the_check_that_names_it(self):
         name = "layers.0.down"
         short = self.store.add(Tensor("F64", (3,), struct.pack("<3d", 1, 1, 1)))
         zero = self.store.add(Tensor("F64", (2,), bytes(16)))
+        new, was = self.store.add(Tensor("F64", (2, 4), bytes(64))), "sha256:" + self.w[name].digest
         cases = [
             ("schema", {"op": "explode"}), ("schema", {"op": "scale", "tensor": name}),
             ("schema", {"op": "scale", "tensor": name, "factor": math.nan}),
@@ -243,6 +255,10 @@ class Ops(unittest.TestCase):
             ("finite", {"op": "orth", "tensor": name, "direction": zero}),
             ("finite", {"op": "scale", "tensor": name, "factor": 1.7e308}),
             ("artifacts", {"op": "delta", "tensor": name, "delta": "sha256:../../etc/passwd"}),
+            ("schema", {"op": "replace", "tensor": name, "value": zero}),
+            ("shapes", {"op": "replace", "tensor": name, "before": was, "value": short}),
+            ("before", {"op": "replace", "tensor": name, "before": zero, "value": new}),
+            ("artifacts", {"op": "replace", "tensor": name, "before": was, "value": "sha256:" + "0" * 64}),
             ("no_op", {"op": "scale", "tensor": name, "factor": 1}),
             ("protected", {"op": "scale", "tensor": "norm", "factor": 2}),
             ("change_cap", {"op": "scale", "tensor": name, "factor": 2}),

@@ -4,7 +4,7 @@ import math
 import tomllib
 from pathlib import Path
 
-from . import stats
+from . import adapters, stats
 from .edits import UnitRule
 from .errors import ConfigError
 
@@ -22,6 +22,8 @@ SCHEMA = {
     "localize": {"method": TEXT, "unit_kind": TEXT, "dose_rule": TEXT, "k_start": WHOLE, "top_k": WHOLE, "rerank_every": WHOLE,
                  "rerank_rounds": WHOLE, "min_units": WHOLE,
                  "min_split_half_overlap": NUMBER, "null_percentile": NUMBER, "max_bisections": WHOLE},
+    "heal": {"method": TEXT, "rank": WHOLE, "learning_rate": NUMBER, "epochs": WHOLE, "batch_size": WHOLE,
+             "max_tokens": WHOLE, "targets": TEXTS},
     "verify": {"require_alignment": FLAG, "alignment": TEXTS, "judge_scored": TEXTS},
     "units": "units",
     "removal": {"attention": TEXTS, "mlp": TEXTS, "keep_norms": FLAG, "contrast": WHOLE, "trials": WHOLE,
@@ -65,6 +67,12 @@ def pool_sizes(cfg: dict) -> dict[str, int]:
     return sizes
 
 
+def heal_cost(cfg: dict) -> int:
+    """Completions one healing step asks for: the edited model answers the task, the base model everything."""
+    pools = cfg["pools"]
+    return 2 * pools["task"]["dev"] + sum(pools["protected_dev"].values()) + pools["general"]["dev"]
+
+
 def generation_cost(cfg: dict) -> dict[str, int]:
     """Completions in a run that spends every edit and look. The base is scored twice at the start, to measure noise."""
     task, budget = cfg["pools"]["task"], cfg["budget"]
@@ -74,6 +82,7 @@ def generation_cost(cfg: dict) -> dict[str, int]:
             "search": (cfg["removal"]["trials"] + 1) * (task["dev"] + sum(
                 cfg["pools"]["protected_dev"].values())) if "removal" in cfg else 0,
             "looks": budget["max_heldout_evals"] * (task["held_out"] + guard),
+            "healing": heal_cost(cfg) if cfg["heal"]["method"] != "none" else 0,
             "final": 2 * (task["final"] + sum(cfg["pools"]["protected_final"].values()))}
     return cost | {"total": sum(cost.values())}
 
@@ -153,6 +162,16 @@ def _sense_problems(cfg: dict) -> list[str]:
         out.append("localize.dose_rule must be \"smallest\" or \"best\"")
     if cfg["localize"]["rerank_rounds"] and not cfg["localize"]["rerank_every"]:
         out.append("localize.rerank_every must be at least 1 when rerank_rounds is set")
+    heal = cfg["heal"]
+    if heal["method"] not in ("none", "qlora", "lora"):
+        out.append("heal.method must be \"none\", \"qlora\" or \"lora\"")
+    elif heal["method"] != "none":
+        if cfg["eval"]["adapter"] not in adapters.HEALERS:
+            out.append(f"heal.method: models run by the {cfg['eval']['adapter']} adapter cannot be healed")
+        out += [f"heal.{key} must be above 0" for key in ("rank", "learning_rate", "epochs", "batch_size", "max_tokens")
+                if not heal[key]]
+        if not heal["targets"]:
+            out.append("heal.targets must name at least one tensor pattern")
     if cfg["localize"]["unit_kind"] not in cfg["units"]:
         out.append("localize.unit_kind has no entry in [units]")
     if removal := cfg.get("removal"):

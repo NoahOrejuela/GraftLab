@@ -47,14 +47,32 @@ def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict
     table, end = (_sweep if search_best else _climb)(run, ranking["units"], settings, say)
     passed = [row for row in table if row["outcome"] == "pass"]
     result = {"ranking": ranking, "doses": table}
-    if not passed:
+    healing = run.cfg["heal"]["method"] != "none"
+    helped = [row for row in table if row["outcome"] in ("pass", "over KL")]   # healing may bring the KL back down
+    if not (helped if healing else passed):
         return result | {"end": end or "no effect: no dose beat the base model on dev"}
     ordered = sorted((row for row in table if "gain" in row), key=lambda row: row["dose"])
     margin = run.cfg["gate"]["margin"]
     if not search_best and any(b["gain"] < a["gain"] - margin for i, a in enumerate(ordered) for b in ordered[i + 1:]):
         return result | {"end": "stalled: the gain falls as the dose grows"}
-    best = min(passed, key=lambda row: (-row["gain"] if search_best else 0, row["dose"]))
-    return result | {"edit": best["edit"], "dose": best["dose"], "end": confirm(run, best["edit"], best["gain"])}
+
+    def pick(rows: list[dict]) -> dict:
+        return min(rows, key=lambda row: (-row["gain"] if search_best else 0, row["dose"]))
+
+    tries = [pick(passed)] if passed else []
+    if healing and (healed := _heal(run, pick(helped), result, say)):
+        tries.insert(0, healed)   # the unhealed edit is the fallback, if the budget has a second look
+    ends = []
+    for row in tries:
+        result |= {"edit": row["edit"], "dose": row["dose"]}
+        end = confirm(run, row["edit"], row["gain"])
+        if "confirmed" in end:   # or "not confirmed": the final items were scored, so the run is over
+            return result | {"end": end}
+        ends.append(end)
+        if end.startswith("stopped"):
+            break
+        say(f"{row['edit']} {ends[-1]}")
+    return result | {"end": "; then ".join(ends) or "no effect: healing did not bring the edit within its limits"}
 
 
 def confirm(run: Run, edit: str, gain: float) -> str:
@@ -69,6 +87,25 @@ def confirm(run: Run, edit: str, gain: float) -> str:
         return f"reverted: {', '.join(verdict['failed'])}"
     final = run.final_check()["body"]
     return "confirmed" if final["decision"] == "confirmed" else f"not confirmed: {', '.join(final['failed'])}"
+
+
+def _heal(run: Run, row: dict, result: dict, say) -> dict | None:
+    """Heal one dose. Returns the healed edit as a row to judge, or None when it is not worth a held-out look."""
+    say(f"healing dose {row['dose']}")
+    try:
+        found = run.heal(row["edit"])["body"]
+        result["healing"] = found
+        say(f"distance to the teachers {found['distance_before']:.4f} -> {found['distance_after']:.4f}")
+        if not found["healed"]:
+            return None
+        gain = run.run_eval(found["healed"], "dev")["body"]["gain"]
+        kl = run.guard_report(found["healed"], "screen")["body"]["kl"]
+    except Refused as refusal:
+        say(f"healing stopped: {refusal}")
+        return None
+    say(f"healed: dev gain {gain:+.3f} on items it was trained on, KL {kl:.3f}")
+    fits = gain >= run.cfg["gate"]["margin"] and kl < run.cfg["gate"]["kl_budget"]
+    return {"edit": found["healed"], "dose": row["dose"], "gain": gain} if fits else None
 
 
 def _unclear(ranking: dict, settings: dict) -> str | None:
