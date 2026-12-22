@@ -5,7 +5,7 @@ It uses only what a driver may use. The result is a dict whose `end` says where 
 
 from collections.abc import Callable, Iterator
 
-from . import adapters, checkpoint, edits
+from . import adapters, checkpoint, edits, stats
 from .errors import Refused
 from .harness import Run
 from .localize import rank_by_effect, rank_units, rerank
@@ -43,16 +43,17 @@ def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict
     say(f"{len(ranking['units'])} units ranked, {len(ranking['excluded'])} left out for protected behaviors")
     if unclear := _unclear(ranking, settings):
         return {"end": unclear, "ranking": ranking}
-    table, end = _climb(run, ranking["units"], settings, say)
+    search_best = settings["dose_rule"] == "best"
+    table, end = (_sweep if search_best else _climb)(run, ranking["units"], settings, say)
     passed = [row for row in table if row["outcome"] == "pass"]
     result = {"ranking": ranking, "doses": table}
     if not passed:
         return result | {"end": end or "no effect: no dose beat the base model on dev"}
     ordered = sorted((row for row in table if "gain" in row), key=lambda row: row["dose"])
     margin = run.cfg["gate"]["margin"]
-    if any(b["gain"] < a["gain"] - margin for i, a in enumerate(ordered) for b in ordered[i + 1:]):
+    if not search_best and any(b["gain"] < a["gain"] - margin for i, a in enumerate(ordered) for b in ordered[i + 1:]):
         return result | {"end": "stalled: the gain falls as the dose grows"}
-    best = min(passed, key=lambda row: row["dose"])
+    best = min(passed, key=lambda row: (-row["gain"] if search_best else 0, row["dose"]))
     result |= {"edit": best["edit"], "dose": best["dose"]}
     try:
         run.predict(best["edit"], best["gain"], "none expected on protected behaviors")
@@ -110,28 +111,52 @@ def _mask(units: list, kind: str) -> list[dict]:
 
 
 def _climb(run: Run, units: list, settings: dict, say) -> tuple[list[dict], str | None]:
+    """The brief's rule: look for the smallest dose that helps."""
     table = []
     schedule = doses(settings["k_start"], len(units), settings["max_bisections"])
     k = next(schedule)
     while True:
-        row = {"dose": k}
-        table.append(row)
-        try:
-            edit = run.propose_edit(_mask(units[:k], settings["unit_kind"]), f"mask the top {k} units")
-            row["edit"] = edit["edit"]
-            if not edit["body"]["check"]["ok"]:
-                row["outcome"] = "failed check: " + ", ".join(edit["body"]["check"]["failed"])
-            else:
-                row["gain"] = run.run_eval(row["edit"], "dev")["body"]["gain"]
-                row["outcome"] = "no gain"
-                if row["gain"] >= run.cfg["gate"]["margin"]:
-                    row["kl"] = run.guard_report(row["edit"], "screen")["body"]["kl"]
-                    row["outcome"] = "pass" if row["kl"] < run.cfg["gate"]["kl_budget"] else "over KL"
-        except Refused as refusal:
-            row["outcome"] = f"refused: {refusal.rule}"
-            return table, f"stopped: {refusal}"
-        say(f"dose {k}: {row['outcome']}" + (f", dev gain {row['gain']:+.3f}" if "gain" in row else ""))
+        table.append(row := _try_dose(run, units, k, settings, say))
+        if "stop" in row:
+            return table, row["stop"]
         try:
             k = schedule.send(row["outcome"] != "no gain")
         except StopIteration:
             return table, None
+
+
+def _sweep(run: Run, units: list, settings: dict, say) -> tuple[list[dict], str | None]:
+    """Keep doubling the dose until the gain falls by more than chance, or a larger dose could only break a limit."""
+    table, best, k = [], None, min(settings["k_start"], len(units))
+    while True:
+        table.append(row := _try_dose(run, units, k, settings, say))
+        if "stop" in row:
+            return table, row["stop"]
+        if row["outcome"] not in ("pass", "no gain") or k == len(units):
+            return table, None
+        seen = row["paired"]
+        if best and stats.fell(best, seen, run.cfg["gate"]["single_look_confidence"]):
+            return table, None
+        if best is None or seen.gain > best.gain:
+            best = seen
+        k = min(2 * k, len(units))
+
+
+def _try_dose(run: Run, units: list, k: int, settings: dict, say) -> dict:
+    row = {"dose": k}
+    try:
+        edit = run.propose_edit(_mask(units[:k], settings["unit_kind"]), f"mask the top {k} units")
+        row["edit"] = edit["edit"]
+        if not edit["body"]["check"]["ok"]:
+            row["outcome"] = "failed check: " + ", ".join(edit["body"]["check"]["failed"])
+        else:
+            seen = run.run_eval(row["edit"], "dev")["body"]
+            row["gain"], row["paired"] = seen["gain"], stats.Paired(seen["n"], seen["improved"], seen["worsened"])
+            row["outcome"] = "no gain"
+            if row["gain"] >= run.cfg["gate"]["margin"]:
+                row["kl"] = run.guard_report(row["edit"], "screen")["body"]["kl"]
+                row["outcome"] = "pass" if row["kl"] < run.cfg["gate"]["kl_budget"] else "over KL"
+    except Refused as refusal:
+        return row | {"outcome": f"refused: {refusal.rule}", "stop": f"stopped: {refusal}"}
+    say(f"dose {k}: {row['outcome']}" + (f", dev gain {row['gain']:+.3f}" if "gain" in row else ""))
+    return row

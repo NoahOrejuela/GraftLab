@@ -13,13 +13,15 @@ from tests.stubs import judge
 
 
 class Planted(unittest.TestCase):
-    def start(self, kind, seed):
+    def start(self, kind, seed, dose_rule="smallest", **localize):
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
         self.folder = Path(holder.name)
         weights, planted = bench.model(kind, seed)
         checkpoint.save(weights, self.folder / "model.safetensors")
-        run = Run.create(self.folder / "run", bench.task(), self.folder / "model.safetensors", bench.items(seed=seed))
+        task = bench.task()
+        task["localize"] |= {"dose_rule": dose_rule, **localize}
+        run = Run.create(self.folder / "run", task, self.folder / "model.safetensors", bench.items(seed=seed))
         self.addCleanup(run.close)
         return run, planted
 
@@ -33,6 +35,25 @@ class Planted(unittest.TestCase):
                 self.assertLessEqual(masked, set(planted))   # nothing healthy was touched
                 self.assertGreaterEqual(len(masked), 0.7 * len(planted))
                 self.assertFalse(export(run, self.folder / "out").name.endswith("In-Dev"))
+
+    def test_the_best_dose_rule_repairs_more_than_the_smallest(self):
+        gains = {}
+        for rule in ("smallest", "best"):
+            run, planted = self.start("planted", 0, rule)
+            result = run_autopilot(run)
+            self.assertEqual(result["end"], "confirmed")
+            gains[rule] = next(row["gain"] for row in result["doses"] if row["dose"] == result["dose"])
+            run.ledger.verify()
+        self.assertGreater(gains["best"], gains["smallest"] + 0.1)
+
+    def test_the_best_dose_rule_does_not_get_noise_past_the_gate(self):
+        """Skip the checks on the ranking, so that a healthy model reaches the doses."""
+        for seed in (0, 1):
+            with self.subTest(seed=seed):
+                run, _ = self.start("healthy", seed, "best", min_units=1, min_split_half_overlap=0.0,
+                                    null_percentile=0.5)
+                self.assertIn("doses", run_autopilot(run))
+                self.assertIsNone(run.kept())
 
     def test_a_healthy_twin_is_left_alone(self):
         for seed in (0, 1):

@@ -72,7 +72,8 @@ wrap_up_at = 0.25           # share of max_generations kept back for the final c
 [localize]
 method = "effect"           # "effect": units that hurt the right answer; "contrast": units that respond to the task
 unit_kind = "neurons"
-k_start = 8
+dose_rule = "smallest"      # "smallest": the smallest dose that helps; "best": double until the gain falls, keep the best
+k_start = 8                 # first dose; with "best", start low (2), since it never tries a smaller one
 top_k = 512
 rerank_every = 4            # switch off the best 4, rank again, and repeat: one pass misses units hidden by worse ones
 rerank_rounds = 8           # 0 ranks once
