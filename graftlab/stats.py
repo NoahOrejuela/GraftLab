@@ -45,25 +45,35 @@ def exact(threshold: float) -> Fraction:
 def lower_bound(p: Paired, confidence: float) -> Fraction:
     """One-sided bootstrap lower bound of the gain: the (1 - confidence) quantile."""
     alpha = 1.0 - confidence
-    ups, downs = _likely(p.n, p.improved), _likely(p.n, p.worsened)
     flat = p.n - p.improved - p.worsened
-    logs = [math.log(x / p.n) if x else 0.0 for x in (p.improved, p.worsened, flat)]
+    ups, downs = _likely(p.n, p.improved), _likely(p.n, p.worsened)
+    up_logs, down_logs = _log_terms(ups, p.improved / p.n), _log_terms(downs, p.worsened / p.n)
+    spare = range(max(0, p.n - ups[-1] - downs[-1]), p.n + 1)
+    spare_logs = _log_terms(spare, flat / p.n)
     whole = math.lgamma(p.n + 1)
     mass: dict[int, list[float]] = {}
-    for up in ups:
-        for down in downs:
+    for up, up_log in zip(ups, up_logs):
+        for down, down_log in zip(downs, down_logs):
             rest = p.n - up - down
-            if rest < 0 or (rest and not flat):
-                continue
-            log = (whole - math.lgamma(up + 1) - math.lgamma(down + 1) - math.lgamma(rest + 1)
-                   + up * logs[0] + down * logs[1] + rest * logs[2])
-            mass.setdefault(up - down, []).append(math.exp(log))
+            if rest < 0:
+                break
+            log = whole + up_log + down_log + spare_logs[rest - spare.start]
+            if log > -60:   # smaller terms cannot move a quantile this gate uses
+                mass.setdefault(up - down, []).append(math.exp(log))
     total = 0.0
     for net in sorted(mass):
         total += math.fsum(mass[net])
         if total >= alpha:
             return Fraction(net, p.n)
     raise ArithmeticError("the bootstrap distribution did not reach the quantile")
+
+
+def _log_terms(counts: range, share: float) -> list[float]:
+    """log(share ** k / k!) for each k."""
+    if not share:
+        return [0.0 if k == 0 else -math.inf for k in counts]
+    log = math.log(share)
+    return [k * log - math.lgamma(k + 1) for k in counts]
 
 
 def _likely(n: int, count: int) -> range:
