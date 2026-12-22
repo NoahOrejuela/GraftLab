@@ -1,0 +1,180 @@
+"""The transformers adapter on tiny random Qwen3.5 models. Skipped when PyTorch or transformers is not installed."""
+
+import copy
+import os
+import tempfile
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+
+os.environ["HF_HUB_OFFLINE"] = "1"
+READY = find_spec("torch") and find_spec("transformers")
+if READY:
+    import torch
+    import transformers
+
+    from graftlab.adapters.hf import Adapter
+
+from graftlab import checkpoint, edits
+from graftlab.edits import Artifacts, UnitRule, Workbench
+from graftlab.errors import GraftLabError
+from graftlab.harness import Run
+from tests import stubs
+from tests.stubs import judge
+
+SETTINGS = {"adapter": "transformers", "decode": "greedy", "device": "cpu", "batch_size": 8, "max_new_tokens": 4}
+LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789!#$%&*+-/=?@^~:;"   # one case, since pools ignore case
+WORDS = len(LETTERS)   # one token per letter
+
+
+def make(folder: Path, multimodal: bool = False, seed: int = 0) -> Path:
+    """Four layers, so both linear and full attention appear. The real checkpoints use the multimodal class."""
+    torch.manual_seed(seed)
+    text = dict(vocab_size=WORDS + 1, hidden_size=32, intermediate_size=48, num_hidden_layers=4, num_attention_heads=2,
+                num_key_value_heads=1, head_dim=16, linear_key_head_dim=8, linear_value_head_dim=8,
+                linear_num_key_heads=2, linear_num_value_heads=4, eos_token_id=WORDS, initializer_range=0.3,
+                max_position_embeddings=128)
+    if multimodal:
+        config = transformers.Qwen3_5Config(text_config=text, vision_config=dict(
+            depth=1, hidden_size=16, intermediate_size=16, num_heads=2, out_hidden_size=32), eos_token_id=WORDS)
+        model = transformers.Qwen3_5ForConditionalGeneration(config)
+    else:
+        model = transformers.Qwen3_5ForCausalLM(transformers.Qwen3_5TextConfig(**text))
+    model.to(torch.bfloat16).save_pretrained(folder)
+    vocab = {**{letter: i for i, letter in enumerate(LETTERS)}, "<|endoftext|>": WORDS}
+    transformers.models.qwen3_5.Qwen3_5Tokenizer(vocab=vocab, merges=[]).save_pretrained(folder)
+    return folder
+
+
+@unittest.skipUnless(READY, "PyTorch and transformers are not installed")
+class Case(unittest.TestCase):
+    PROMPTS = [LETTERS[i] + LETTERS[(7 * i) % WORDS] + LETTERS[(11 * i + 3) % WORDS] + "f" * (i % 3) for i in range(24)]
+
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.folder = Path(holder.name)
+
+    def prefix(self, multimodal):
+        return "model.language_model.layers.{layer}" if multimodal else "model.layers.{layer}"
+
+
+class Qwen35(Case):
+    def test_answers_match_transformers_own_loading(self):
+        for multimodal in (False, True):
+            with self.subTest(multimodal=multimodal):
+                path = make(self.folder / str(multimodal), multimodal)
+                ours = Adapter(checkpoint.load(path), path, SETTINGS)
+                kind = transformers.Qwen3_5ForConditionalGeneration if multimodal else transformers.Qwen3_5ForCausalLM
+                theirs = kind.from_pretrained(path, dtype=torch.bfloat16)
+                answers = ours.answers(self.PROMPTS)
+                self.assertGreater(len(set(answers)), 5)
+                for prompt, answer, logs in zip(self.PROMPTS, answers, ours.logprobs(self.PROMPTS)):
+                    tokens = ours.tokenizer(prompt, return_tensors="pt").input_ids
+                    logits = theirs(input_ids=tokens).logits[0, -1]
+                    self.assertTrue(torch.equal(torch.log_softmax(logits.double(), -1),
+                                                torch.tensor(logs, dtype=torch.float64)))
+                    first = int(logits.argmax())
+                    self.assertEqual(answer[:1], "" if first == WORDS else LETTERS[first])
+
+    def test_masking_a_unit_equals_silencing_it_in_the_running_model(self):
+        """If unit 5 in an edit were a different neuron or head in the model, every localization would be wrong."""
+        for multimodal in (False, True):
+            path = make(self.folder / str(multimodal), multimodal)
+            weights = checkpoint.load(path)
+            for part, layer, block, ids in (("mlp.down_proj", 2, 1, [5, 40]), ("self_attn.o_proj", 3, 16, [1]),
+                                            ("linear_attn.out_proj", 0, 8, [2])):
+                with self.subTest(multimodal=multimodal, part=part):
+                    rule = UnitRule(f"{self.prefix(multimodal)}.{part}.weight", 1, block)
+                    op = {"op": "mask_units", "kind": "it", "layer": layer, "ids": ids}
+                    masked = Adapter(edits.build(weights, [op], {"it": rule}, Artifacts()), path, SETTINGS)
+                    live = Adapter(weights, path, SETTINGS)
+                    plain = list(live.logprobs(self.PROMPTS))
+
+                    def silence(_module, inputs):
+                        x = inputs[0].clone()
+                        for unit in ids:
+                            x[..., unit * block:(unit + 1) * block] = 0
+                        return (x,)
+
+                    live._modules(rule)[layer].register_forward_pre_hook(silence)
+                    silenced = list(live.logprobs(self.PROMPTS))
+                    for a, b in zip(masked.logprobs(self.PROMPTS), silenced):
+                        self.assertLess(max(abs(x - y) for x, y in zip(a, b)), 1e-9)
+                    self.assertNotEqual(plain, silenced)
+
+    def test_unit_sums_match_the_formula(self):
+        path = make(self.folder / "m")
+        model = Adapter(checkpoint.load(path), path, SETTINGS)
+        rule = UnitRule("model.layers.{layer}.mlp.down_proj.weight")
+        units, sums = model.unit_sums(rule, self.PROMPTS[:3], [[0], [1, 2], [0, 1, 2]])
+        self.assertEqual((len(units), units[48 + 7]), (4 * 48, (1, 7)))
+        for a, b, both in zip(*sums):
+            self.assertAlmostEqual(a + b, both)
+        caught = []
+        mlp = model.model.model.layers[1].mlp
+        mlp.register_forward_pre_hook(lambda _m, inputs: caught.append(inputs[0]))
+        next(model.logprobs(self.PROMPTS[:1]))
+        with torch.inference_mode():
+            inside = mlp.act_fn(mlp.gate_proj(caught[0])) * mlp.up_proj(caught[0])
+        self.assertAlmostEqual(sums[0][48 + 7], float(inside.double().abs().mean(dim=(0, 1))[7]), places=9)
+        heads = UnitRule("model.layers.{layer}.self_attn.o_proj.weight", 1, 16)
+        self.assertEqual(model.unit_sums(heads, self.PROMPTS[:1], [[0]])[0], [(3, 0), (3, 1)])   # one full-attention layer
+
+    def test_undo_brings_back_the_same_answers(self):
+        path = make(self.folder / "m")
+        bench = Workbench(checkpoint.load(path), {"neurons": UnitRule("model.layers.{layer}.mlp.down_proj.weight")})
+        before = list(Adapter(bench.current, path, SETTINGS).logprobs(self.PROMPTS))
+        bench.apply([{"op": "mask_units", "kind": "neurons", "layer": 1, "ids": list(range(30))}])
+        self.assertNotEqual(list(Adapter(bench.current, path, SETTINGS).logprobs(self.PROMPTS)), before)
+        bench.revert()
+        self.assertEqual(list(Adapter(bench.current, path, SETTINGS).logprobs(self.PROMPTS)), before)
+
+    def test_weights_that_do_not_fit_are_refused(self):
+        path = make(self.folder / "m")
+        weights = dict(checkpoint.load(path))
+        name = "model.layers.1.mlp.down_proj.weight"
+        for label, broken in (("missing", {k: v for k, v in weights.items() if k != name}),
+                              ("extra", weights | {"model.layers.9.mlp.down_proj.weight": weights[name]})):
+            with self.subTest(label), self.assertRaises(GraftLabError):
+                Adapter(checkpoint.Weights(broken), path, SETTINGS)
+        # Real Qwen3.5 checkpoints carry an extra prediction head that transformers leaves out.
+        Adapter(checkpoint.Weights(weights | {"mtp.layers.0.mlp.down_proj.weight": weights[name]}), path, SETTINGS)
+
+
+class WholeRun(Case):
+    def test_a_whole_run_repairs_planted_damage(self):
+        """The right answers are those of the model with six units masked, so the right edit is known."""
+        path = make(self.folder / "base", multimodal=True)
+        rule = self.prefix(True) + ".mlp.down_proj.weight"
+        weights, bad = checkpoint.load(path), [3, 9, 14, 22, 30, 41]
+        fix = [{"op": "mask_units", "kind": "neurons", "layer": 2, "ids": bad}]
+        healthy = Adapter(edits.build(weights, fix, {"neurons": UnitRule(rule)}, Artifacts()), path,
+                          SETTINGS | {"max_new_tokens": 1})
+        prompts = [a + b + c for a in LETTERS for b in LETTERS[::4] for c in LETTERS[::7]]
+        rows = [{"id": i, "prompt": p, "answer": a} for i, (p, a) in enumerate(zip(prompts, healthy.answers(prompts)))]
+        rows = [r for r in rows if r["answer"]]
+        cfg = copy.deepcopy(stubs.task())
+        cfg["eval"] = SETTINGS | {"max_new_tokens": 1, "batch_size": 64}
+        cfg["gate"]["kl_budget"] = 100   # the damage is large, so its repair is too
+        cfg["units"] = {"neurons": {"tensor": rule, "axis": 1}}
+        cfg["pools"]["general"] = {"dev": 10, "guard": 10, "final": 10}
+        need = {"task": 1300, **dict.fromkeys(stubs.BEHAVIORS, 520), "kl": 30}
+        self.assertGreater(len(rows), sum(need.values()))
+        sources, start = {}, 0
+        for name, count in need.items():
+            sources[name], start = rows[start:start + count], start + count
+        run = Run.create(self.folder / "run", cfg, path, sources)
+        self.addCleanup(run.close)
+        baseline = run.baseline()
+        self.assertFalse(baseline["body"]["noisy"])
+        self.assertEqual(baseline["env"]["torch"], torch.__version__)
+        self.assertLess(baseline["body"]["scores"]["held_out"], 0.9)
+        name, verdict = judge(run, fix)
+        self.assertEqual(verdict["decision"], "keep")
+        held_out = run.ledger.find("eval", pool="held_out")[0]["body"]
+        self.assertEqual(held_out["edited_correct"], held_out["n"])   # exactly the healthy model's answers
+
+
+if __name__ == "__main__":
+    unittest.main()

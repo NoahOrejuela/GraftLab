@@ -3,8 +3,8 @@
 A small model neurosurgery suite. GraftLab finds units in a small open model that hurt a task, edits them in place, and
 keeps an edit only when held-out evidence says it helped and nothing protected got worse.
 
-**Status: early.** The core works on stub and toy models. It has not been run on a real language model, no adapter for
-one exists yet, and every threshold in `task.example.toml` is a starting point from a simulation.
+**Status: early.** The core works on stub and toy models, and the transformers adapter works on tiny random Qwen3.5
+models. It has not been run on trained weights, and every threshold in `task.example.toml` is a starting point from a simulation.
 
 ## Try it
 
@@ -15,6 +15,9 @@ python3 -m graftlab demo /tmp/graftlab-demo     # plant a fault in a tiny model,
 python3 -m graftlab verify /tmp/graftlab-demo/run
 python3 -m tests                                # every test, one process per test class
 ```
+
+Real models also need PyTorch and transformers: `pip install torch transformers`. The adapter reads a local model
+folder; it downloads nothing and runs no code from it. Without them, its tests are skipped.
 
 ## What each part does
 

@@ -23,7 +23,7 @@ SCHEMA = {
                  "min_split_half_overlap": NUMBER, "null_percentile": NUMBER, "max_bisections": WHOLE},
     "verify": {"require_alignment": FLAG, "alignment": TEXTS, "judge_scored": TEXTS},
     "units": "units",
-    "eval": {"adapter": TEXT, "decode": TEXT},
+    "eval": {"adapter": TEXT, "decode": TEXT, "device": TEXT, "batch_size": WHOLE, "max_new_tokens": WHOLE},
 }
 SHARES = {("gate", k) for k in ("confidence", "single_look_confidence", "pooled_final_confidence", "power")} | \
          {("localize", "null_percentile")}   # strictly between 0 and 1
@@ -131,6 +131,8 @@ def _sense_problems(cfg: dict) -> list[str]:
         out.append("task.goal: only \"improve\" is built so far")
     if cfg["eval"]["decode"] != "greedy":
         out.append("eval.decode: only \"greedy\" is built so far")
+    if not cfg["eval"]["batch_size"] or not cfg["eval"]["max_new_tokens"]:
+        out.append("eval.batch_size and eval.max_new_tokens must be at least 1")
     if not set(verify["alignment"]) <= behaviors:
         out.append("verify.alignment names a benchmark that is not in task.protected, so nothing would score it")
     if not set(verify["judge_scored"]) <= behaviors | {"task"}:

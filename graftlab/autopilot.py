@@ -5,7 +5,7 @@ It uses only what a driver may use. The result is a dict whose `end` says where 
 
 from collections.abc import Callable, Iterator
 
-from . import adapters
+from . import adapters, checkpoint
 from .errors import Refused
 from .harness import Run
 from .localize import rank_units
@@ -70,17 +70,15 @@ def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict
 
 
 def _rank(run: Run, settings: dict) -> dict:
-    model = adapters.get(run.cfg["eval"]["adapter"], run.base)
+    model = adapters.get(run.cfg["eval"]["adapter"], run.base, checkpoint.folder_of(run.base_path), run.cfg["eval"])
+    rule = run.units[settings["unit_kind"]]
 
-    def fire(pool):
-        return model.activations([item["prompt"] for item in run.dev_items(pool)])
+    def prompts(pool):
+        return [item["prompt"] for item in run.dev_items(pool)]
 
-    units, task = fire("dev")
-    general = fire("kl.dev")[1]
-    protected = [fire(f"dev.{b}")[1] for b in run.cfg["task"]["protected"]]
-    ranking = rank_units(task, general, protected, settings["top_k"], settings["null_percentile"],
-                         run.cfg["pools"]["seed"])
-    body = ranking | {name: [list(units[u]) for u in ranking[name]] for name in ("units", "excluded")}
+    body = rank_units(lambda rows, groups: model.unit_sums(rule, rows, groups), prompts("dev"), prompts("kl.dev"),
+                      [prompts(f"dev.{b}") for b in run.cfg["task"]["protected"]], settings["top_k"],
+                      settings["null_percentile"], run.cfg["pools"]["seed"])
     run.ledger.append("ranking", body, parents=["R1", "R2"], base=run.base.state_hash)
     return body
 

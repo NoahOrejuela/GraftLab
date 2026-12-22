@@ -1,45 +1,55 @@
-"""Rank units by how much more they respond to the task than to general text."""
+"""Rank units by how much more they respond to the task than to general text.
+
+A real model has hundreds of thousands of units, so activations are never held per prompt. All the prompt groups needed
+are fixed first, and the model adds up each group in one pass.
+"""
 
 import random
-from collections.abc import Sequence
-from math import fsum
+from collections.abc import Callable, Sequence
 
 SHUFFLES = 20
+Sums = Callable[[Sequence[str], list[Sequence[int]]], tuple[list, list[Sequence[float]]]]
 
 
-def contrast(task: Sequence[Sequence[float]], general: Sequence[Sequence[float]]) -> list[float]:
-    """Each unit's mean activation on task prompts minus its mean on general ones."""
-    return [fsum(a) / len(a) - fsum(b) / len(b) for a, b in zip(zip(*task), zip(*general), strict=True)]
-
-
-def null_level(task, general, percentile: float, seed: int) -> float:
-    """The contrast that chance reaches: a high quantile over all units when the labels are shuffled."""
-    rng, rows, values = random.Random(seed), [*task, *general], []
-    for _ in range(SHUFFLES):
-        rng.shuffle(rows)
-        values += contrast(rows[:len(task)], rows[len(task):])
-    return sorted(values)[min(len(values) - 1, int(percentile * len(values)))]
-
-
-def rank_units(task, general, protected: Sequence[Sequence[Sequence[float]]], top_k: int, percentile: float,
-               seed: int = 0) -> dict:
+def rank_units(unit_sums: Sums, task: Sequence[str], general: Sequence[str], protected: Sequence[Sequence[str]],
+               top_k: int, percentile: float, seed: int = 0) -> dict:
     """Units above chance, strongest first, without those a protected behavior also relies on.
 
-    `protected` holds one activation table per behavior. A behavior relies on a unit when the unit is in that
-    behavior's own ranking and responds to it at least half as strongly as to the task.
+    `protected` holds one prompt list per behavior. A behavior relies on a unit when the unit is in that behavior's own
+    ranking and responds to it at least half as strongly as to the task.
     """
-    def top(rows, others, level):
-        scores = contrast(rows, others)
-        return scores, sorted((u for u, s in enumerate(scores) if s > level), key=lambda u: (-scores[u], u))[:top_k]
+    prompts, groups, sets = [*general], [range(len(general))], []
+    for rows in (task, *protected):
+        mine = range(len(prompts), len(prompts) + len(rows))
+        prompts += rows
+        rng, both = random.Random(seed), [*groups[0], *mine]
+        sets.append((mine, len(groups)))
+        groups += [mine, mine[0::2], mine[1::2], *(rng.sample(both, len(mine)) for _ in range(SHUFFLES))]
+    units, sums = unit_sums(prompts, groups)
+    rest = [x / len(general) for x in sums[0]]
 
-    level = null_level(task, general, percentile, seed)
-    scores, ranked = top(task, general, level)
-    halves = [set(top(task[i::2], general, level)[1]) for i in (0, 1)]
-    smaller = min(map(len, halves))
+    def ranking(rows: Sequence[int], at: int) -> tuple[list[float], list[int], float, list[set[int]]]:
+        def top(scores):
+            return sorted((u for u, s in enumerate(scores) if s > level), key=lambda u: (-scores[u], u))[:top_k]
+
+        def contrast(group):
+            return [x / len(groups[group]) - r for x, r in zip(sums[group], rest)]
+
+        n, m, chance = len(rows), len(general), []
+        for shuffled in sums[at + 3:at + 3 + SHUFFLES]:   # labels shuffled: n random rows against the other m
+            chance += [s / n - (a + b - s) / m for s, a, b in zip(shuffled, sums[at], sums[0])]
+        chance.sort()
+        level = chance[min(len(chance) - 1, int(percentile * len(chance)))]
+        scores = contrast(at)
+        return scores, top(scores), level, [set(top(contrast(at + 1 + i))) for i in (0, 1)]
+
+    scores, ranked, level, halves = ranking(*sets[0])
     needed = set()
-    for table in protected:
-        theirs, list_ = top(table, general, null_level(table, general, percentile, seed))
-        needed |= {u for u in list_ if u in ranked and theirs[u] >= scores[u] / 2}
-    return {"units": [u for u in ranked if u not in needed], "scores": [scores[u] for u in ranked if u not in needed],
-            "null_level": level, "excluded": sorted(needed),
+    for rows, at in sets[1:]:
+        theirs, list_, _, _ = ranking(rows, at)
+        needed |= {u for u in list_ if theirs[u] >= scores[u] / 2} & set(ranked)
+    smaller = min(map(len, halves))
+    kept = [u for u in ranked if u not in needed]
+    return {"units": [list(units[u]) for u in kept], "scores": [scores[u] for u in kept], "null_level": level,
+            "excluded": [list(units[u]) for u in sorted(needed)],
             "split_half_overlap": len(halves[0] & halves[1]) / smaller if smaller else 0.0}

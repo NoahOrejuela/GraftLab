@@ -81,22 +81,29 @@ class Schedule(unittest.TestCase):
 
 
 class Ranking(unittest.TestCase):
-    def table(self, rng, rows, means):
-        return [[rng.gauss(m, 1) for m in means] for _ in range(rows)]
+    def rank(self, seed, width, top_k, **means):
+        """Prompts are positions in a table of made-up activations with known means."""
+        rng = random.Random(seed)
+        rows = {}
+        for name in ("task", "general", "math"):
+            mean = means.get(name, []) + [0] * width
+            rows |= {f"{name}{i}": [rng.gauss(m, 1) for m in mean[:width]] for i in range(200)}
+
+        def unit_sums(prompts, groups):
+            return [(0, u) for u in range(width)], \
+                [[sum(column) for column in zip(*(rows[prompts[p]] for p in group))] for group in groups]
+
+        def named(kind):
+            return [name for name in rows if name.startswith(kind)]
+        return localize.rank_units(unit_sums, named("task"), named("general"), [named("math")], top_k, .99)
 
     def test_known_units_rank_first_and_shared_ones_are_left_out(self):
-        rng = random.Random(3)
-        task = self.table(rng, 200, [3, 2, 2.5] + [0] * 60)
-        general = self.table(rng, 200, [0] * 63)
-        math = self.table(rng, 200, [0, 2, 0] + [0] * 60)
-        found = localize.rank_units(task, general, [math], 3, .99)
-        self.assertEqual((found["units"], found["excluded"]), ([0, 2], [1]))
+        found = self.rank(3, 60, 3, task=[3, 2, 2.5], math=[0, 2])
+        self.assertEqual((found["units"], found["excluded"]), ([[0, 0], [0, 2]], [[0, 1]]))
         self.assertEqual(found["split_half_overlap"], 1.0)
 
     def test_random_labels_rarely_rank(self):
-        rng = random.Random(4)
-        found = localize.rank_units(self.table(rng, 200, [0] * 300), self.table(rng, 200, [0] * 300), [], 50, .99)
-        self.assertLess(len(found["units"]), 12)
+        self.assertLess(len(self.rank(4, 300, 50)["units"]), 12)
 
 
 if __name__ == "__main__":

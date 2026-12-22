@@ -106,7 +106,7 @@ def task() -> dict:
                      "min_split_half_overlap": 0.5, "null_percentile": 0.99, "max_bisections": 2},
         "verify": {"require_alignment": True, "alignment": ["manners"], "judge_scored": []},
         "units": {kind: {"tensor": r.tensor, "axis": r.axis} for kind, r in UNITS.items()},
-        "eval": {"adapter": "toy", "decode": "greedy"},
+        "eval": {"adapter": "toy", "decode": "greedy", "device": "cpu", "batch_size": 1, "max_new_tokens": 1},
     }
 
 
