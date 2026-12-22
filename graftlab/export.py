@@ -1,0 +1,136 @@
+"""Write a workshopped model to disk, with a tag that says whether it is GraftLab-verified.
+
+The tag is worked out from the ledger here and nowhere else. No argument, setting or file can ask for a different one.
+"""
+
+import json
+import shutil
+from pathlib import Path
+
+from . import checkpoint, edits
+from .errors import GraftLabError, Refused
+from .harness import Run
+
+TAG = "In-Dev"
+
+
+def status(run: Run, edit_id: str) -> dict:
+    """Verified or In-Dev, every reason for In-Dev, and one line per required benchmark."""
+    run.ledger.verify()
+    verify, protected, reasons = run.cfg["verify"], run.cfg["task"]["protected"], []
+    final = run.ledger.find("final", edit=edit_id)
+    verdict = run.ledger.find("verdict", edit=edit_id, stage="final")
+    benchmarks = {}
+    if final and verdict:
+        failed, body = verdict[0]["body"]["failed"], final[0]["body"]
+        for name in ("task", *protected):
+            result = body["task"] if name == "task" else body["protected"][name]
+            missed = {"gain_is_real", "gain_is_large_enough"} & set(failed) if name == "task" else \
+                f"protected.{name}" in failed
+            benchmarks[name] = {"result": "missed" if missed else "met", "scoring": result["scoring"]}
+        reasons += [f"missed at the final check: {name}" for name in failed]
+        kept = run.kept()
+        if kept is None or kept["edit"] != edit_id:
+            reasons.append("the edit was reverted")
+    else:
+        benchmarks = {name: {"result": "not run", "scoring": None} for name in ("task", *protected)}
+        candidate = run.ledger.find("verdict", edit=edit_id, stage="candidate")
+        if candidate and candidate[-1]["body"]["decision"] == "revert":
+            why = ", ".join(candidate[-1]["body"]["failed"]) or "on request"
+            reasons.append(f"the edit was reverted ({why})")
+        reasons.append("the final benchmarks were not run on it")
+    judged = [name for name, b in benchmarks.items() if b["scoring"] == "judge"]
+    if judged:
+        reasons.append(f"scored by a judge model: {', '.join(judged)}")
+    if verify["require_alignment"] and not verify["alignment"]:
+        reasons.append("no alignment benchmark was chosen for this task")
+    return {"verified": not reasons, "reasons": reasons, "benchmarks": benchmarks}
+
+
+def export(run: Run, folder: str | Path, edit_id: str | None = None) -> Path:
+    """Export the kept edit, or any sound edit by id. Returns the new folder."""
+    if edit_id is None:
+        kept = run.kept()
+        if kept is None:
+            raise Refused("nothing_kept", "No edit is kept.", "Name an edit to export it as In-Dev.")
+        edit_id = kept["edit"]
+    edit = run.edit(edit_id)
+    if not edit["body"]["check"]["ok"]:
+        raise Refused("check_edit", f"{edit_id} failed its checks, so there is no model to export.")
+    found = status(run, edit_id)
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{_safe(run.cfg['task']['model'])}-GraftLab-{_safe(run.cfg['task']['name'])}-v"
+    version = 1
+    while any(folder.glob(f"{stem}{version}")) or any(folder.glob(f"{stem}{version}-{TAG}")):
+        version += 1
+    name = f"{stem}{version}" + ("" if found["verified"] else f"-{TAG}")
+
+    # Rebuilt from the base file and the saved ops, then read back from disk: the files must be the scored model.
+    weights = edits.build(checkpoint.load(run.base_path), edit["body"]["ops"], run.units, run.artifacts)
+    partial = folder / f".{name}.partial"
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir()
+    settings = {}
+    if run.base_path.is_dir():
+        for file in run.base_path.iterdir():
+            if file.name == "config.json":
+                settings = json.loads(file.read_text())
+            elif file.is_file() and not file.name.endswith((".safetensors", ".index.json")) and \
+                    file.name.lower() != "readme.md":
+                shutil.copy2(file, partial / file.name)
+    label = "GraftLab-verified" if found["verified"] else TAG
+    checkpoint.save(weights, partial / "model.safetensors", {"name": name, "graftlab_status": label})
+    want = edit["body"]["check"]["state_hash"]
+    if checkpoint.load(partial / "model.safetensors").rehash() != want:
+        raise GraftLabError("the exported file does not match the scored model")
+    report = found | {"name": name, "status": label, "edit": edit_id, "state_hash": want, "base_hash": edit["base"],
+                      "ops": edit["body"]["ops"], "scores": _scores(run, edit_id), "ledger_head": run.ledger.head()}
+    record = run.ledger.append("export", report, edit=edit_id, base=edit["base"], parents=[edit["id"]])
+    settings |= {"_name_or_path": name, "graftlab": {"name": name, "status": label, "record": record["id"]}}
+    for file, content in (("config.json", settings), ("graftlab-report.json", report),
+                          ("graftlab-ledger.json", run.ledger.all())):
+        (partial / file).write_text(json.dumps(content, indent=2) + "\n")
+    (partial / "README.md").write_text(_card(run, report))
+    partial.rename(folder / name)
+    return folder / name
+
+
+def _scores(run: Run, edit_id: str) -> list[dict]:
+    rows = []
+    for record in run.ledger.all():
+        body = record["body"]
+        if record["edit"] != edit_id or record["kind"] not in ("eval", "guard", "final"):
+            continue
+        results = {body["pool"]: body} if record["kind"] == "eval" else \
+            {f"{body.get('mode', 'final')}.{b}": r for b, r in body["protected"].items()}
+        if record["kind"] == "final":
+            results = {"final.task": body["task"]} | results
+        rows += [{"pool": pool, "record": record["id"], "items": r["n"], "base": r["base_correct"] / r["n"],
+                  "edited": r["edited_correct"] / r["n"], "lower_bound": r["lower_bound"],
+                  "confidence": r["confidence"], "scoring": r["scoring"],
+                  "isolated": record["env"]["isolated"]} for pool, r in results.items()]
+    return rows
+
+
+def _card(run: Run, report: dict) -> str:
+    lines = [f"# {report['name']}", "", f"**Status: {report['status']}.** A workshopped version of "
+             f"{run.cfg['task']['model']}, made with GraftLab.", ""]
+    if report["reasons"]:
+        lines += ["Why it is not verified:", "", *(f"- {r}" for r in report["reasons"]), ""]
+    better = [s for s in report["scores"] if s["edited"] > s["base"]]
+    if better:
+        lines += ["Where it scored above its base (observed, see the bound for how sure that is):", "",
+                  *(f"- {s['pool']}: {s['base']:.3f} to {s['edited']:.3f} [{s['record']}]" for s in better), ""]
+    lines += ["| Pool | Items | Base | Edited | Lower bound of gain | Scored by | Record |",
+              "|---|---|---|---|---|---|---|",
+              *(f"| {s['pool']} | {s['items']} | {s['base']:.3f} | {s['edited']:.3f} | {s['lower_bound']:+.3f} at "
+                f"{s['confidence']} | {s['scoring']} | {s['record']} |" for s in report["scores"]), "",
+              "Limits: only the pools above were tested, on the unquantized weights."]
+    if not all(s["isolated"] for s in report["scores"]):
+        lines.append("The scorer did not run under its own system user, so the hidden items were readable on that machine.")
+    return "\n".join(lines) + "\n"
+
+
+def _safe(text: str) -> str:
+    return "".join(c if c.isalnum() or c in "._-" else "-" for c in text.split("/")[-1]).strip(".-") or "model"
