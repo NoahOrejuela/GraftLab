@@ -17,6 +17,7 @@ if READY:
     from graftlab.adapters.hf import Adapter
 
 from graftlab import checkpoint, dtypes, edits
+from graftlab.adapters import Removal
 from graftlab.edits import Artifacts, UnitRule, Workbench
 from graftlab.errors import GraftLabError
 from graftlab.harness import Run
@@ -155,6 +156,43 @@ class Qwen35(Case):
             for unit in (0, 1):
                 slope = (loss(unit, 1.001) - loss(unit, 0.999)) / 0.002
                 self.assertAlmostEqual(effects[units.index((layer, unit))], slope, delta=1e-3 * abs(slope) + 1e-6)
+
+    def test_removing_a_direction_equals_editing_the_weights(self):
+        """The search scores the running model and the gate scores an edit, so they must be the same model."""
+        for multimodal in (False, True):
+            path = make(self.folder / str(multimodal), multimodal)
+            wide = checkpoint.Weights({n: checkpoint.Tensor("F64", t.shape, dtypes.encode("F64", t.values()))
+                                       for n, t in checkpoint.load(path).items()})   # so that rounding hides nothing
+            model, store = Adapter(wide, path, SETTINGS), Artifacts()
+            layers = self.prefix(multimodal)
+            direction = model.state_means(layers, self.PROMPTS[:5])[1]
+            ref = store.add(checkpoint.Tensor("F64", (32,), dtypes.encode("F64", direction)))
+            plain = list(model.logprobs(self.PROMPTS))
+            for keep_norms in (False, True):
+                removals = [Removal(f"{layers.format(layer=i)}.{part}.weight", direction, strength, keep_norms)
+                            for i, part, strength in ((1, "mlp.down_proj", 1.3), (3, "self_attn.o_proj", 1.0),
+                                                      (0, "linear_attn.out_proj", 0.5))]
+                ops = [{"op": "orth", "tensor": r.tensor, "direction": ref, "strength": r.strength,
+                        "keep_norms": keep_norms} for r in removals]
+                edited = list(Adapter(edits.build(wide, ops, {}, store), path, SETTINGS).logprobs(self.PROMPTS))
+                with model.removing(removals):
+                    during = list(model.logprobs(self.PROMPTS))
+                with self.subTest(multimodal=multimodal, keep_norms=keep_norms):
+                    self.assertLess(max(abs(x - y) for a, b in zip(during, edited) for x, y in zip(a, b)), 1e-4)
+                    self.assertGreater(max(abs(x - y) for a, b in zip(during, plain) for x, y in zip(a, b)), 0.1)
+                    self.assertEqual(list(model.logprobs(self.PROMPTS)), plain)
+
+    def test_state_means_are_what_each_layer_hands_on(self):
+        path = make(self.folder / "m")
+        model = Adapter(checkpoint.load(path), path, SETTINGS)
+        means = model.state_means("model.layers.{layer}", self.PROMPTS[:2])
+        with torch.inference_mode():
+            states = [model.model(input_ids=model._encode(p), output_hidden_states=True).hidden_states
+                      for p in self.PROMPTS[:2]]
+        self.assertEqual(len(means), 4)
+        for layer in range(3):   # transformers normalizes the last one before returning it
+            want = sum(s[layer + 1][0, -1].double() for s in states) / 2
+            self.assertTrue(torch.allclose(torch.tensor(means[layer], dtype=torch.float64), want))
 
     def test_undo_brings_back_the_same_answers(self):
         path = make(self.folder / "m")

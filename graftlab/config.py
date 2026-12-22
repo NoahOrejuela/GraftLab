@@ -26,8 +26,11 @@ SCHEMA = {
              "max_tokens": WHOLE, "targets": TEXTS},
     "verify": {"require_alignment": FLAG, "alignment": TEXTS, "judge_scored": TEXTS},
     "units": "units",
+    "removal": {"attention": TEXTS, "mlp": TEXTS, "keep_norms": FLAG, "contrast": WHOLE, "trials": WHOLE,
+                "random_trials": WHOLE},
     "eval": {"adapter": TEXT, "decode": TEXT, "device": TEXT, "batch_size": WHOLE, "max_new_tokens": WHOLE},
 }
+OPTIONAL = ("removal",)
 SHARES = {("gate", k) for k in ("confidence", "single_look_confidence", "pooled_final_confidence", "power")} | \
          {("localize", "null_percentile")}   # strictly between 0 and 1
 
@@ -59,6 +62,8 @@ def pool_sizes(cfg: dict) -> dict[str, int]:
     for stage in ("dev", "guard", "final"):
         sizes |= {f"{stage}.{b}": n for b, n in p[f"protected_{stage}"].items()}
         sizes[f"kl.{stage}"] = p["general"][stage]
+    if "removal" in cfg:
+        sizes["contrast"] = cfg["removal"]["contrast"]
     return sizes
 
 
@@ -74,6 +79,8 @@ def generation_cost(cfg: dict) -> dict[str, int]:
     guard = sum(cfg["pools"]["protected_guard"].values())
     cost = {"baseline": 2 * (task["dev"] + task["held_out"] + guard),
             "doses": budget["max_edits"] * task["dev"],
+            "search": (cfg["removal"]["trials"] + 1) * (task["dev"] + sum(
+                cfg["pools"]["protected_dev"].values())) if "removal" in cfg else 0,
             "looks": budget["max_heldout_evals"] * (task["held_out"] + guard),
             "healing": heal_cost(cfg) if cfg["heal"]["method"] != "none" else 0,
             "final": 2 * (task["final"] + sum(cfg["pools"]["protected_final"].values()))}
@@ -104,6 +111,8 @@ def _shape_problems(cfg: dict) -> list[str]:
     out = [f"unknown section [{s}]" for s in cfg if s not in SCHEMA]
     for section, keys in SCHEMA.items():
         found = cfg.get(section)
+        if found is None and section in OPTIONAL:
+            continue
         if not isinstance(found, dict):
             out.append(f"missing section [{section}]")
             continue
@@ -165,6 +174,15 @@ def _sense_problems(cfg: dict) -> list[str]:
             out.append("heal.targets must name at least one tensor pattern")
     if cfg["localize"]["unit_kind"] not in cfg["units"]:
         out.append("localize.unit_kind has no entry in [units]")
+    if removal := cfg.get("removal"):
+        names = removal["attention"] + removal["mlp"]
+        if not names or any(name.count("{layer}") != 1 or name.endswith("{layer}") for name in names) or \
+                len({name.partition("{layer}")[0] for name in names}) != 1:
+            out.append("removal.attention and removal.mlp must name tensors of the same layers, each with one {layer}")
+        if not 1 <= removal["random_trials"] <= removal["trials"]:
+            out.append("removal.random_trials must be at least 1 and at most removal.trials")
+        if not removal["contrast"]:
+            out.append("removal.contrast must be at least 1")
     if out:
         return out
     for b in sorted(behaviors):

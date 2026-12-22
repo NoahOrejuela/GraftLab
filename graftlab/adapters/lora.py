@@ -21,7 +21,7 @@ from torch.nn import functional
 
 from ..checkpoint import Tensor, Weights
 from ..errors import GraftLabError
-from ..scoring import is_correct
+from ..scoring import is_right
 from . import hf
 
 KEPT = 64        # teacher's likeliest tokens stored per position; the rest are held as one lump
@@ -99,7 +99,7 @@ def heal(base: Weights, edited: Weights, folder: Path, settings: dict, options: 
     def study(model: Trainee, kind: str, items: Sequence[dict], graded: bool, most: int | None = None) -> int:
         learned = 0
         for i, (item, text) in enumerate(zip(items, model.continuations([item["prompt"] for item in items], most))):
-            if text and (not graded or is_correct(model.decode(text), item["answer"])):
+            if text and (not graded or is_right(model.decode(text), item)):
                 lessons[kind, i] = model.teach(item, text[:limit])
                 learned += 1
         return learned

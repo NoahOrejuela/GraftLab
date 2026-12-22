@@ -134,5 +134,5 @@ def _marks(model, items: list[dict]) -> list[list]:
     texts = model.answers([item["prompt"] for item in items])
     if len(texts) != len(items):
         raise GraftLabError("the model did not answer every item")
-    return [[scoring.is_correct(t, item["answer"]), scoring.is_degenerate(t), canonical.digest(t)]
+    return [[scoring.is_right(t, item), scoring.is_degenerate(t), canonical.digest(t)]
             for t, item in zip(texts, items)]

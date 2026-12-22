@@ -1,9 +1,10 @@
 """How to run a model. One adapter per architecture, chosen by name in task.toml."""
 
 from collections.abc import Iterable, Sequence
+from contextlib import AbstractContextManager
 from importlib import import_module
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from ..checkpoint import Weights
 from ..edits import UnitRule
@@ -13,6 +14,14 @@ NAMES = ("stub", "toy", "transformers")
 MODULES = {"transformers": "hf"}   # a module named transformers would hide the library
 HEALERS = {"transformers": "lora"}   # adapters whose models can be trained, and the module that does it
 Unit = tuple[int, int]   # layer, index
+
+
+class Removal(NamedTuple):
+    """An `orth` op on the output side of a matrix, with the direction itself instead of its id."""
+    tensor: str
+    direction: Sequence[float]
+    strength: float
+    keep_norms: bool
 
 
 class Adapter(Protocol):
@@ -29,13 +38,18 @@ class Adapter(Protocol):
                   groups: Sequence[Sequence[int]]) -> tuple[list[Unit], list[Sequence[float]]]:
         """The units, and for each group of prompt positions every unit's activation added up over that group."""
 
-
     def unit_effects(self, rule: UnitRule, items: Sequence[dict],
                      weights: Sequence[Sequence[float]]) -> tuple[list[Unit], list[Sequence[float]]]:
         """The units, and for each row of item weights the weighted sum of every unit's effect.
 
         An effect is the estimated fall in the loss on the item's right answer if the unit were switched off.
         """
+
+    def state_means(self, layers: str, prompts: Sequence[str]) -> list[Sequence[float]]:
+        """What each layer hands on at a prompt's last token, averaged over the prompts. `layers` holds {layer}."""
+
+    def removing(self, removals: Sequence[Removal]) -> AbstractContextManager[None]:
+        """While open, the model answers as if these directions had been removed. The weights stay as they are."""
 
     def close(self) -> None:
         """Give back the memory, on the GPU too. The scorer is another process and needs room for its own copy."""

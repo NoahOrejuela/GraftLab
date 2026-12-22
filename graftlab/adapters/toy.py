@@ -4,8 +4,11 @@ A prompt is a few known words. Their embeddings are added up, each layer adds do
 is the word with the largest logit. The last output word is the empty answer.
 """
 
+from contextlib import contextmanager
 from math import fsum, sumprod
 
+from .. import dtypes, edits
+from ..checkpoint import Tensor
 from ..scoring import log_softmax
 
 DOMAINS = ("task", "math", "code", "manners", "general")
@@ -16,6 +19,7 @@ WORDS = {w: i for i, w in enumerate([*DOMAINS, *map(str, range(DIGITS)), *(f"n{i
 
 class Adapter:
     def __init__(self, weights, folder=None, settings=None):
+        self.weights = weights
         self.embed = _rows(weights["embed.weight"])
         self.head = _rows(weights["lm_head.weight"])
         self.layers = []
@@ -25,7 +29,7 @@ class Adapter:
                                 list(weights[prefix + ".up_proj.bias"].values()),
                                 [list(column) for column in zip(*down)]))
 
-    def _forward(self, prompt):
+    def _forward(self, prompt, states=None):
         state = [sum(column) for column in zip(*(self.embed[WORDS[word]] for word in prompt.split()))]
         activations = []
         for up, bias, down in self.layers:
@@ -34,6 +38,8 @@ class Adapter:
             for amount, column in zip(fired, down):
                 if amount:
                     state = [s + amount * c for s, c in zip(state, column)]
+            if states is not None:
+                states.append(state)
         return [sumprod(row, state) for row in self.head], activations
 
     def answers(self, prompts):
@@ -46,6 +52,26 @@ class Adapter:
 
     def logprobs(self, prompts):
         return [log_softmax(self._forward(prompt)[0]) for prompt in prompts]
+
+    def state_means(self, layers, prompts):
+        rows = []
+        for prompt in prompts:
+            rows.append([])
+            self._forward(prompt, rows[-1])
+        return [[fsum(column) / len(rows) for column in zip(*layer)] for layer in zip(*rows)]
+
+    @contextmanager
+    def removing(self, removals):
+        artifacts = edits.Artifacts()
+        ops = [{"op": "orth", "tensor": r.tensor, "strength": r.strength, "keep_norms": r.keep_norms,
+                "direction": artifacts.add(Tensor("F32", (len(r.direction),), dtypes.encode("F32", r.direction)))}
+               for r in removals]
+        kept = self.layers
+        self.layers = Adapter(edits.build(self.weights, ops, {}, artifacts)).layers
+        try:
+            yield
+        finally:
+            self.layers = kept
 
     def close(self):
         pass
