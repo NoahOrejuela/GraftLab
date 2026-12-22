@@ -4,7 +4,8 @@ A small model neurosurgery suite. GraftLab finds units in a small open model tha
 keeps an edit only when held-out evidence says it helped and nothing protected got worse.
 
 **Status: early.** The core works on stub and toy models, and the transformers adapter works on tiny random Qwen3.5
-models. It has not been run on trained weights, and every threshold in `task.example.toml` is a starting point from a simulation.
+models. One trained model, Qwen3.5-0.8B, has been through small trial runs with planted damage. No benchmark has been
+run, and every threshold in `task.example.toml` is a starting point from a simulation.
 
 ## Try it
 
