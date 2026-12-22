@@ -102,6 +102,25 @@ class Ranking(unittest.TestCase):
         self.assertEqual((found["units"], found["excluded"]), ([[0, 0], [0, 2]], [[0, 1]]))
         self.assertEqual(found["split_half_overlap"], 1.0)
 
+    def effects(self, seed, helpful):
+        """300 units with random effects on 40 task and 40 math items, plus known mean effects for the first few."""
+        rng = random.Random(seed)
+        table = [[rng.gauss(helpful[u][i >= 40] if u < len(helpful) else 0, 1) for u in range(300)] for i in range(80)]
+
+        def unit_effects(items, weights):
+            return [(0, u) for u in range(300)], [[sum(w * row[u] for w, row in zip(line, table)) for u in range(300)]
+                                                  for line in weights]
+        return localize.rank_by_effect(unit_effects, [{}] * 40, [[{}] * 40], 3, .99)
+
+    def test_units_that_hurt_the_task_rank_first_unless_another_behavior_needs_them(self):
+        # Unit 0 hurts both, 1 hurts the task but math needs it, 2 hurts only the task, 3 helps the task.
+        found = self.effects(5, [(3, 3), (2.5, -2.5), (2, 0), (-3, 0)])
+        self.assertEqual((found["units"], found["excluded"]), ([[0, 0], [0, 2]], [[0, 1]]))
+        self.assertEqual(found["split_half_overlap"], 1.0)
+
+    def test_halves_disagree_when_no_unit_hurts(self):
+        self.assertLess(sum(self.effects(seed, [])["split_half_overlap"] for seed in range(6)) / 6, 0.2)
+
     def test_random_labels_rarely_rank(self):
         self.assertLess(len(self.rank(4, 300, 50)["units"]), 12)
 

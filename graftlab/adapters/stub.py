@@ -23,5 +23,8 @@ class Adapter:
     def logprobs(self, prompts):
         return [log_softmax([self.skill["drift"], 0.0]) for _ in prompts]
 
+    def unit_effects(self, rule, items, weights):
+        raise NotImplementedError("the stub has no units")
+
     def unit_sums(self, rule, prompts, groups):
         raise NotImplementedError("the stub has no units")

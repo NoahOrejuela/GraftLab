@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator
 from . import adapters, checkpoint
 from .errors import Refused
 from .harness import Run
-from .localize import rank_units
+from .localize import rank_by_effect, rank_units
 
 
 def doses(k_start: int, longest: int, max_bisections: int) -> Iterator[int]:
@@ -40,7 +40,7 @@ def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict
         return {"end": "nothing to do: the base model already meets the target"}
     settings = run.cfg["localize"]
     ranking = _rank(run, settings)
-    say(f"{len(ranking['units'])} units stand out on the task, {len(ranking['excluded'])} left out for protected behaviors")
+    say(f"{len(ranking['units'])} units ranked, {len(ranking['excluded'])} left out for protected behaviors")
     if len(ranking["units"]) < settings["min_units"]:
         return {"end": "no effect: too few units separate the task from general text", "ranking": ranking}
     if ranking["split_half_overlap"] < settings["min_split_half_overlap"]:
@@ -76,9 +76,15 @@ def _rank(run: Run, settings: dict) -> dict:
     def prompts(pool):
         return [item["prompt"] for item in run.dev_items(pool)]
 
-    body = rank_units(lambda rows, groups: model.unit_sums(rule, rows, groups), prompts("dev"), prompts("kl.dev"),
-                      [prompts(f"dev.{b}") for b in run.cfg["task"]["protected"]], settings["top_k"],
-                      settings["null_percentile"], run.cfg["pools"]["seed"])
+    if settings["method"] == "effect":
+        body = rank_by_effect(lambda items, weights: model.unit_effects(rule, items, weights), run.dev_items(),
+                              [run.dev_items(f"dev.{b}") for b in run.cfg["task"]["protected"]], settings["top_k"],
+                              settings["null_percentile"], run.cfg["pools"]["seed"])
+    else:
+        body = rank_units(lambda rows, groups: model.unit_sums(rule, rows, groups), prompts("dev"), prompts("kl.dev"),
+                          [prompts(f"dev.{b}") for b in run.cfg["task"]["protected"]], settings["top_k"],
+                          settings["null_percentile"], run.cfg["pools"]["seed"])
+    body["method"] = settings["method"]
     run.ledger.append("ranking", body, parents=["R1", "R2"], base=run.base.state_hash)
     return body
 

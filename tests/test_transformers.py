@@ -121,6 +121,39 @@ class Qwen35(Case):
         heads = UnitRule("model.layers.{layer}.self_attn.o_proj.weight", 1, 16)
         self.assertEqual(model.unit_sums(heads, self.PROMPTS[:1], [[0]])[0], [(3, 0), (3, 1)])   # one full-attention layer
 
+    def test_effects_match_a_measured_slope(self):
+        """Turn single units down by 0.1% in the running model and compare the change in loss."""
+        path = make(self.folder / "m")
+        wide = {n: checkpoint.Tensor("F64", t.shape, dtypes.encode("F64", t.values()))
+                for n, t in checkpoint.load(path).items()}
+        model = Adapter(checkpoint.Weights(wide), path, SETTINGS)
+        items = [{"prompt": p, "answer": "xy"} for p in self.PROMPTS[:3]]
+        for part, block, layer in (("mlp.down_proj", 1, 1), ("self_attn.o_proj", 16, 3)):
+            rule = UnitRule("model.layers.{layer}." + part + ".weight", 1, block)
+            units, (effects,) = model.unit_effects(rule, items, [[1.0, 0.5, 0.0]])
+
+            def loss(unit, factor):
+                def turn_down(_module, inputs):
+                    x = inputs[0].clone()
+                    x[..., unit * block:(unit + 1) * block] *= factor
+                    return (x,)
+
+                hook = model._modules(rule)[layer].register_forward_pre_hook(turn_down)
+                total = 0.0
+                for item, weight in zip(items, (1.0, 0.5)):
+                    prompt = model._encode(item["prompt"])
+                    tokens = torch.cat([prompt, model._encode(item["answer"])], 1)
+                    with torch.inference_mode():
+                        logs = model.model(input_ids=tokens).logits[0].log_softmax(-1)
+                    total -= weight * sum(float(logs[prompt.shape[1] - 1 + i, t])
+                                          for i, t in enumerate(tokens[0, prompt.shape[1]:]))
+                hook.remove()
+                return total
+
+            for unit in (0, 1):
+                slope = (loss(unit, 1.001) - loss(unit, 0.999)) / 0.002
+                self.assertAlmostEqual(effects[units.index((layer, unit))], slope, delta=1e-3 * abs(slope) + 1e-6)
+
     def test_undo_brings_back_the_same_answers(self):
         path = make(self.folder / "m")
         bench = Workbench(checkpoint.load(path), {"neurons": UnitRule("model.layers.{layer}.mlp.down_proj.weight")})

@@ -1,4 +1,8 @@
-"""Rank units by how much more they respond to the task than to general text.
+"""Rank units, by either of two questions.
+
+rank_by_effect  which units would help the task if they were switched off? Estimated from gradients on right answers.
+rank_units      which units respond more to the task than to general text? Needs no answers, but a unit that responds is
+                not always one that hurts.
 
 A real model has hundreds of thousands of units, so activations are never held per prompt. All the prompt groups needed
 are fixed first, and the model adds up each group in one pass.
@@ -8,6 +12,7 @@ import random
 from collections.abc import Callable, Sequence
 
 SHUFFLES = 20
+Effects = Callable[[Sequence[dict], list[Sequence[float]]], tuple[list, list[Sequence[float]]]]
 Sums = Callable[[Sequence[str], list[Sequence[int]]], tuple[list, list[Sequence[float]]]]
 
 
@@ -48,6 +53,43 @@ def rank_units(unit_sums: Sums, task: Sequence[str], general: Sequence[str], pro
     for rows, at in sets[1:]:
         theirs, list_, _, _ = ranking(rows, at)
         needed |= {u for u in list_ if theirs[u] >= scores[u] / 2} & set(ranked)
+    return _result(units, ranked, scores, needed, level, halves)
+
+
+def rank_by_effect(unit_effects: Effects, task: Sequence[dict], protected: Sequence[Sequence[dict]], top_k: int,
+                   percentile: float, seed: int = 0) -> dict:
+    """Units whose removal should help the task most, without those a protected behavior would miss.
+
+    `unit_effects` takes items and rows of item weights, and returns, per row, the weighted sum of each unit's effect:
+    the estimated fall in the loss on the right answer when the unit is switched off. A protected behavior would miss a
+    unit when its own loss should rise by at least half of what the task gains.
+    """
+    items = [item for rows in (task, *protected) for item in rows]
+    rng, n = random.Random(seed), len(task)
+
+    def weights(value: Callable[[int], float], start: int = 0, count: int = n) -> list[float]:
+        return [value(i - start) / count if start <= i < start + count else 0.0 for i in range(len(items))]
+
+    rows = [weights(lambda i: 1), weights(lambda i: 2 * (i % 2 == 0)), weights(lambda i: 2 * (i % 2 == 1))]
+    rows += [weights(lambda i: rng.choice((-1, 1))) for _ in range(SHUFFLES)]   # chance: effects with random signs
+    start = n
+    for group in protected:
+        rows.append(weights(lambda i: 1, start, len(group)))
+        start += len(group)
+    units, sums = unit_effects(items, rows)
+    chance = sorted(x for row in sums[3:3 + SHUFFLES] for x in row)
+    level = max(0.0, chance[min(len(chance) - 1, int(percentile * len(chance)))])
+
+    def top(scores):
+        return sorted((u for u, s in enumerate(scores) if s > level), key=lambda u: (-scores[u], u))[:top_k]
+
+    scores = sums[0]
+    ranked = top(scores)
+    needed = {u for u in ranked for theirs in sums[3 + SHUFFLES:] if theirs[u] <= -scores[u] / 2}
+    return _result(units, ranked, scores, needed, level, [set(top(half)) for half in sums[1:3]])
+
+
+def _result(units, ranked, scores, needed, level, halves) -> dict:
     smaller = min(map(len, halves))
     kept = [u for u in ranked if u not in needed]
     return {"units": [list(units[u]) for u in kept], "scores": [scores[u] for u in kept], "null_level": level,

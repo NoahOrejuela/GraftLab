@@ -29,6 +29,14 @@ class Adapter(Protocol):
         """The units, and for each group of prompt positions every unit's activation added up over that group."""
 
 
+    def unit_effects(self, rule: UnitRule, items: Sequence[dict],
+                     weights: Sequence[Sequence[float]]) -> tuple[list[Unit], list[Sequence[float]]]:
+        """The units, and for each row of item weights the weighted sum of every unit's effect.
+
+        An effect is the estimated fall in the loss on the item's right answer if the unit were switched off.
+        """
+
+
 def get(name: str, weights: Weights, folder: Path | None, settings: dict) -> Adapter:
     if name not in NAMES:
         raise GraftLabError(f"no adapter named {name!r}; there are {', '.join(NAMES)}")

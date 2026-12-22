@@ -70,6 +70,7 @@ max_generations = 50000
 wrap_up_at = 0.25           # share of max_generations kept back for the final check
 
 [localize]
+method = "effect"           # "effect": units that hurt the right answer; "contrast": units that respond to the task
 unit_kind = "neurons"
 k_start = 8
 top_k = 512

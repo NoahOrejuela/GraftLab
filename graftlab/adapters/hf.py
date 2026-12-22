@@ -88,8 +88,50 @@ class Adapter:
         finally:
             for hook in hooks:
                 hook.remove()
-        units = [(layer, i) for layer, m in modules.items() for i in range(m.weight.shape[1] // rule.block)]
-        return units, [array("d", row.numpy().tobytes()) for row in total.cpu()]
+        return self._units(modules, rule), [array("d", row.numpy().tobytes()) for row in total.cpu()]
+
+    def unit_effects(self, rule, items, weights):
+        """First-order estimate: activation times the loss's slope on it, added up over the item's tokens."""
+        if rule.axis != 1:
+            raise GraftLabError("effects can be estimated only for units that are columns of an output matrix")
+        modules, seen = self._modules(rule), {}
+
+        def watch(layer):
+            def hook(_module, inputs):
+                x = inputs[0] if inputs[0].requires_grad else inputs[0].detach().requires_grad_()
+                x.retain_grad()
+                seen[layer] = x
+                return (x,)
+            return hook
+
+        weights = torch.tensor(weights, dtype=torch.float64, device=self.device)
+        self.model.requires_grad_(False)
+        hooks = [m.register_forward_pre_hook(watch(layer)) for layer, m in modules.items()]
+        total = None
+        try:
+            with torch.enable_grad():
+                for i, item in enumerate(items):
+                    prompt = self._encode(item["prompt"])
+                    answer = self.tokenizer(item["answer"], add_special_tokens=False, return_tensors="pt").input_ids
+                    if not answer.numel():
+                        raise GraftLabError("the tokenizer turned an answer into nothing")
+                    tokens = torch.cat([prompt, answer.to(self.device)], dim=1)
+                    logits = self.model(input_ids=tokens, use_cache=False).logits[0, prompt.shape[1] - 1:-1]
+                    torch.nn.functional.cross_entropy(logits.float(), tokens[0, prompt.shape[1]:],
+                                                      reduction="sum").backward()
+                    row = torch.cat([(x.detach().double() * x.grad.double()).flatten(0, -2).sum(0).view(-1, rule.block).sum(1)
+                                     for x in (seen[layer] for layer in modules)])
+                    total = torch.zeros(len(weights), len(row), dtype=torch.float64, device=self.device) \
+                        if total is None else total
+                    total += weights[:, i, None] * row
+        finally:
+            for hook in hooks:
+                hook.remove()
+        return self._units(modules, rule), [array("d", row.numpy().tobytes()) for row in total.cpu()]
+
+    @staticmethod
+    def _units(modules, rule):
+        return [(layer, i) for layer, m in modules.items() for i in range(m.weight.shape[1] // rule.block)]
 
     def _modules(self, rule):
         """The matrix each layer's units write through. Hybrid models may have it in some layers only."""

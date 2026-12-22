@@ -19,7 +19,7 @@ SCHEMA = {
               "protected_final": "sizes", "general": "sizes"},
     "scope": {"protected_tensors": TEXTS, "changed_fraction_cap": NUMBER},
     "budget": {"max_edits": WHOLE, "max_heldout_evals": WHOLE, "max_generations": WHOLE, "wrap_up_at": NUMBER},
-    "localize": {"unit_kind": TEXT, "k_start": WHOLE, "top_k": WHOLE, "min_units": WHOLE,
+    "localize": {"method": TEXT, "unit_kind": TEXT, "k_start": WHOLE, "top_k": WHOLE, "min_units": WHOLE,
                  "min_split_half_overlap": NUMBER, "null_percentile": NUMBER, "max_bisections": WHOLE},
     "verify": {"require_alignment": FLAG, "alignment": TEXTS, "judge_scored": TEXTS},
     "units": "units",
@@ -137,6 +137,8 @@ def _sense_problems(cfg: dict) -> list[str]:
         out.append("verify.alignment names a benchmark that is not in task.protected, so nothing would score it")
     if not set(verify["judge_scored"]) <= behaviors | {"task"}:
         out.append("verify.judge_scored may name protected behaviors and \"task\" only")
+    if cfg["localize"]["method"] not in ("effect", "contrast"):
+        out.append("localize.method must be \"effect\" or \"contrast\"")
     if cfg["localize"]["unit_kind"] not in cfg["units"]:
         out.append("localize.unit_kind has no entry in [units]")
     if out:
