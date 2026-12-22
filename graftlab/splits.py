@@ -5,16 +5,19 @@ import json
 import random
 from pathlib import Path
 
-from . import canonical, config
+from . import canonical, config, scoring
 from .errors import ConfigError
 
-DRIVER_MAY_READ = ("dev", "kl.dev")   # and every dev.<behavior>
+DRIVER_MAY_READ = ("dev", "kl.dev", "contrast")   # and every dev.<behavior>
+UNSCORED = ("kl", "contrast")
 
 
 def build(cfg: dict, sources: dict[str, list[dict]]) -> tuple[dict[str, list[dict]], dict]:
     """Return the pools and the body of the splits record.
 
-    `sources` maps "task", each protected behavior and "kl" to items with an id, a prompt and (except kl) an answer.
+    `sources` maps "task", each protected behavior and "kl" to items with an id, a prompt and (except kl) a rule:
+    an exact `answer`, phrases to `avoid`, or phrases of which the reply must `contain` one. A run that removes a
+    direction also needs "contrast": prompts like the task's that do not bring out the behavior, with no rule.
     "task.dev" may be given apart from "task" when dev items come from another file, such as a train set.
     """
     sizes, problems = config.pool_sizes(cfg), []
@@ -25,15 +28,18 @@ def build(cfg: dict, sources: dict[str, list[dict]]) -> tuple[dict[str, list[dic
         raise ConfigError([f"item sources must be exactly {sorted(wanted)}, got {sorted(sources)}"])
     pools, seen, dropped = {}, set(), {}
     # Pools the decision rests on come first, so a shared prompt is dropped from dev and not from final.
-    for source in sorted(sources, key=lambda s: (s == "task.dev", s == "kl", s)):
+    for source in sorted(sources, key=lambda s: (s == "task.dev", s in UNSCORED, s)):
         items = sorted(sources[source], key=lambda item: str(item.get("id")))
         ids = [item.get("id") for item in items]
         if None in ids or len(set(ids)) != len(ids):
             problems.append(f"{source}: every item needs its own id")
             continue
-        fields = ("prompt",) if source == "kl" else ("prompt", "answer")
-        if any(not isinstance(item.get(f), str) for item in items for f in fields):
-            problems.append(f"{source}: every item needs text for {' and '.join(fields)}")
+        if any(not isinstance(item.get("prompt"), str) for item in items):
+            problems.append(f"{source}: every item needs text for prompt")
+            continue
+        if source not in UNSCORED and not all(map(_has_rule, items)):
+            problems.append(f"{source}: every item needs one of {', '.join(scoring.RULES)}: text for answer, a list of "
+                            "phrases for the others")
             continue
         fresh = []
         for item in items:
@@ -57,6 +63,16 @@ def build(cfg: dict, sources: dict[str, list[dict]]) -> tuple[dict[str, list[dic
     return pools, record
 
 
+def _has_rule(item: dict) -> bool:
+    rules = [rule for rule in scoring.RULES if rule in item]
+    if len(rules) != 1:
+        return False
+    value = item[rules[0]]
+    if rules == ["answer"]:
+        return isinstance(value, str)
+    return isinstance(value, list) and bool(value) and all(isinstance(p, str) and scoring.plain(p) for p in value)
+
+
 def may_read(pool: str) -> bool:
     return pool in DRIVER_MAY_READ or pool.startswith("dev.")
 
@@ -77,4 +93,6 @@ def _source(pool: str, sources: dict) -> str:
         return "kl"
     if pool == "dev" and "task.dev" in sources:
         return "task.dev"
+    if pool == "contrast":
+        return "contrast"
     return pool.partition(".")[2] or "task"

@@ -9,6 +9,7 @@ import warnings
 from array import array
 from collections import Counter
 from collections.abc import Iterator
+from contextlib import contextmanager
 
 from ..errors import GraftLabError
 
@@ -56,6 +57,70 @@ class Adapter:
             with torch.inference_mode():
                 logits = self.model(input_ids=self._encode(prompt), use_cache=False).logits[0, -1]
                 yield array("d", torch.log_softmax(logits.double(), -1).cpu().numpy().tobytes())
+
+    def state_means(self, layers, prompts):
+        modules, seen = self._layers(layers), {}
+
+        def watch(layer):
+            def hook(_module, _inputs, output):
+                state = output[0] if isinstance(output, tuple) else output
+                seen[layer] = state[0, -1].float().cpu().double()
+            return hook
+
+        hooks = [m.register_forward_hook(watch(i)) for i, m in enumerate(modules)]
+        total = 0
+        try:
+            with torch.inference_mode():
+                for prompt in prompts:
+                    self.model(input_ids=self._encode(prompt), use_cache=False)
+                    total = total + torch.stack([seen[i] for i in range(len(modules))])
+        finally:
+            for hook in hooks:
+                hook.remove()
+        return [row.tolist() for row in total / len(prompts)]
+
+    @contextmanager
+    def removing(self, removals):
+        """Correct what each matrix puts out. The same as editing the matrix, up to rounding, and much faster."""
+        named, hooks = dict(self.model.named_modules()), []
+        try:
+            with torch.inference_mode():
+                for r in removals:
+                    module = named.get(r.tensor.removesuffix(".weight"))
+                    if not isinstance(module, torch.nn.Linear):
+                        raise GraftLabError(f"{r.tensor} is not the weight of a linear layer")
+                    hooks.append(module.register_forward_hook(self._correction(module, r)))
+            yield
+        finally:
+            for hook in hooks:
+                hook.remove()
+
+    def _correction(self, module, removal):
+        d = torch.tensor(removal.direction, dtype=torch.float32, device=self.device)
+        reads, writes, scale = d / d.norm(), removal.strength * d / d.norm(), None
+        if removal.keep_norms:   # the formula of the `orth` op, applied to the output instead of the rows
+            matrix = module.weight.float()
+            norms = matrix.norm(dim=1)
+            reads = torch.where(norms > 0, reads / norms, 0)
+            writes = writes * norms
+            now = (matrix - torch.outer(writes, reads @ matrix)).norm(dim=1)
+            scale = torch.where(now > 0, norms / now, 1)
+
+        def hook(_module, _inputs, output):
+            out = output.float() if module.bias is None else output.float() - module.bias
+            out = out - (out @ reads)[..., None] * writes
+            out = out if scale is None else out * scale
+            return (out if module.bias is None else out + module.bias).to(output.dtype)
+        return hook
+
+    def _layers(self, pattern):
+        """The model's layers in order, from a name with {layer}."""
+        named, found = dict(self.model.named_modules()), []
+        while (module := named.get(pattern.format(layer=len(found)))) is not None:
+            found.append(module)
+        if not found:
+            raise GraftLabError(f"the model has no layers named like {pattern}")
+        return found
 
     def unit_sums(self, rule, prompts, groups):
         """A unit's activation is the mean size, over the prompt's tokens, of what it feeds into its output matrix."""

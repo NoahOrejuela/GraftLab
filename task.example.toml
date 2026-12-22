@@ -86,6 +86,17 @@ max_bisections = 2
 tensor = "model.language_model.layers.{layer}.mlp.down_proj.weight"   # check them against the checkpoint
 axis = 1
 
+# Only for `graftlab remove`, which takes a behavior's direction out of the weights. The names must share their layers.
+# Raise scope.changed_fraction_cap too: a direction runs through whole matrices, so most of their entries move a little.
+# [removal]
+# attention = ["model.language_model.layers.{layer}.self_attn.o_proj.weight",
+#              "model.language_model.layers.{layer}.linear_attn.out_proj.weight"]
+# mlp = ["model.language_model.layers.{layer}.mlp.down_proj.weight"]
+# keep_norms = true         # give every row its old length back afterwards
+# contrast = 200            # prompts like the task's that do not bring out the behavior
+# trials = 60               # settings to try on dev; every one answers all dev items
+# random_trials = 24        # the first ones are random, the rest are changed copies of the best
+
 [verify]
 require_alignment = true    # with no alignment benchmark chosen, every export is In-Dev
 alignment = []              # protected behaviors that count as alignment benchmarks

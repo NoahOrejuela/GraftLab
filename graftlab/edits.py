@@ -5,9 +5,11 @@ rebuild the same model. No op changes a tensor's shape or number format.
 """
 
 import math
+from array import array
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from operator import mul
 from pathlib import Path
 
 from . import canonical, checkpoint, dtypes
@@ -17,7 +19,7 @@ from .errors import EditError, Refused
 OPS = {   # op: (required keys, optional keys)
     "scale": ({"tensor", "factor"}, set()),
     "scale_rows": ({"tensor", "rows", "factors"}, set()),
-    "orth": ({"tensor", "direction"}, {"strength", "axis"}),
+    "orth": ({"tensor", "direction"}, {"strength", "axis", "keep_norms"}),
     "delta": ({"tensor", "delta"}, {"strength"}),
     "mask_units": ({"kind", "layer", "ids"}, set()),
 }
@@ -200,7 +202,8 @@ def _apply(weights: Weights, op: Mapping, units: Mapping[str, UnitRule], artifac
             for i in range(row * width, (row + 1) * width):
                 values[i] *= factor
     elif op["op"] == "orth":
-        _orthogonalize(name, old, values, artifacts.get(op["direction"]), op.get("strength", 1.0), op.get("axis", 0))
+        _orthogonalize(name, old, values, artifacts.get(op["direction"]), op.get("strength", 1.0), op.get("axis", 0),
+                       op.get("keep_norms", False))
     elif op["op"] == "delta":
         delta = artifacts.get(op["delta"])
         if delta.shape != old.shape:
@@ -213,8 +216,12 @@ def _apply(weights: Weights, op: Mapping, units: Mapping[str, UnitRule], artifac
         raise EditError("finite", f"{name}: {error}") from error
 
 
-def _orthogonalize(name: str, old: Tensor, values, direction: Tensor, strength: float, axis: int) -> None:
-    """Remove `strength` of the direction. Axis 0 is the output side of a [out, in] matrix."""
+def _orthogonalize(name: str, old: Tensor, values, direction: Tensor, strength: float, axis: int, keep_norms: bool) -> None:
+    """Remove `strength` of the direction. Axis 0 is the output side of a [out, in] matrix.
+
+    With `keep_norms` the direction is removed from the matrix with its rows scaled to length one, and every row then
+    gets its old length back (Lai 2025, "Norm-Preserving Biprojected Abliteration").
+    """
     _need_matrix(name, old)
     rows, width = old.shape
     if direction.shape != (old.shape[axis],):
@@ -225,10 +232,15 @@ def _orthogonalize(name: str, old: Tensor, values, direction: Tensor, strength: 
         raise EditError("finite", "the direction has no usable length")
     d = [x / norm for x in d]
     if axis == 0:
-        for col in range(width):
-            amount = strength * math.fsum(d[r] * values[r * width + col] for r in range(rows))
-            for r in range(rows):
-                values[r * width + col] -= amount * d[r]
+        norms = [math.hypot(*values[r * width:(r + 1) * width]) for r in range(rows)] if keep_norms else [1.0] * rows
+        reads = [x / n if n else 0.0 for x, n in zip(d, norms)]
+        amounts = [strength * math.fsum(map(mul, reads, values[col::width])) for col in range(width)]
+        for r, (x, norm) in enumerate(zip(d, norms)):
+            part, writes = slice(r * width, (r + 1) * width), x * norm
+            row = [v - a * writes for v, a in zip(values[part], amounts)]
+            if keep_norms and (now := math.hypot(*row)):
+                row = [v * (norm / now) for v in row]
+            values[part] = array("d", row)
     else:
         for r in range(0, rows * width, width):
             amount = strength * math.fsum(d[c] * values[r + c] for c in range(width))
@@ -280,6 +292,8 @@ def _check_schema(op: Mapping) -> None:
             fail(f"{key} must be a finite number")
     if op.get("axis", 0) not in (0, 1) or isinstance(op.get("axis", 0), bool):
         fail("axis must be 0 or 1")
+    if not isinstance(op.get("keep_norms", False), bool) or op.get("keep_norms") and op.get("axis", 0) != 0:
+        fail("keep_norms must be true or false, and needs axis 0")
     if "layer" in keys and not _is_index(op["layer"]):
         fail("layer must be a whole number, zero or more")
     for key in keys & {"ids", "rows"}:
