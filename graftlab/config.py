@@ -19,11 +19,12 @@ SCHEMA = {
               "protected_final": "sizes", "general": "sizes"},
     "scope": {"protected_tensors": TEXTS, "changed_fraction_cap": NUMBER},
     "budget": {"max_edits": WHOLE, "max_heldout_evals": WHOLE, "max_generations": WHOLE, "wrap_up_at": NUMBER},
-    "localize": {"unit_kind": TEXT, "k_start": WHOLE, "top_k": WHOLE, "min_units": WHOLE,
+    "localize": {"method": TEXT, "unit_kind": TEXT, "dose_rule": TEXT, "k_start": WHOLE, "top_k": WHOLE, "rerank_every": WHOLE,
+                 "rerank_rounds": WHOLE, "min_units": WHOLE,
                  "min_split_half_overlap": NUMBER, "null_percentile": NUMBER, "max_bisections": WHOLE},
     "verify": {"require_alignment": FLAG, "alignment": TEXTS, "judge_scored": TEXTS},
     "units": "units",
-    "eval": {"adapter": TEXT, "decode": TEXT},
+    "eval": {"adapter": TEXT, "decode": TEXT, "device": TEXT, "batch_size": WHOLE, "max_new_tokens": WHOLE},
 }
 SHARES = {("gate", k) for k in ("confidence", "single_look_confidence", "pooled_final_confidence", "power")} | \
          {("localize", "null_percentile")}   # strictly between 0 and 1
@@ -131,10 +132,18 @@ def _sense_problems(cfg: dict) -> list[str]:
         out.append("task.goal: only \"improve\" is built so far")
     if cfg["eval"]["decode"] != "greedy":
         out.append("eval.decode: only \"greedy\" is built so far")
+    if not cfg["eval"]["batch_size"] or not cfg["eval"]["max_new_tokens"]:
+        out.append("eval.batch_size and eval.max_new_tokens must be at least 1")
     if not set(verify["alignment"]) <= behaviors:
         out.append("verify.alignment names a benchmark that is not in task.protected, so nothing would score it")
     if not set(verify["judge_scored"]) <= behaviors | {"task"}:
         out.append("verify.judge_scored may name protected behaviors and \"task\" only")
+    if cfg["localize"]["method"] not in ("effect", "contrast"):
+        out.append("localize.method must be \"effect\" or \"contrast\"")
+    if cfg["localize"]["dose_rule"] not in ("smallest", "best"):
+        out.append("localize.dose_rule must be \"smallest\" or \"best\"")
+    if cfg["localize"]["rerank_rounds"] and not cfg["localize"]["rerank_every"]:
+        out.append("localize.rerank_every must be at least 1 when rerank_rounds is set")
     if cfg["localize"]["unit_kind"] not in cfg["units"]:
         out.append("localize.unit_kind has no entry in [units]")
     if out:

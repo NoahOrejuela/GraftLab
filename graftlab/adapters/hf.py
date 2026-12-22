@@ -1,0 +1,203 @@
+"""Run a Hugging Face model with GraftLab's own copy of its weights. Needs PyTorch and transformers installed.
+
+The folder supplies config.json and the tokenizer; every weight comes from the checked, possibly edited, set handed in.
+Nothing is downloaded and no code from a model folder is run.
+"""
+
+import re
+import warnings
+from array import array
+from collections import Counter
+from collections.abc import Iterator
+
+from ..errors import GraftLabError
+
+try:
+    import torch
+    import transformers
+except ImportError as error:
+    raise GraftLabError("this adapter needs PyTorch and transformers: pip install torch transformers") from error
+
+DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F64": torch.float64, "BOOL": torch.bool,
+          "I16": torch.int16, "I32": torch.int32, "I64": torch.int64, "U16": torch.uint16, "U32": torch.uint32,
+          "U64": torch.uint64}
+
+
+class Adapter:
+    def __init__(self, weights, folder=None, settings=None):
+        if folder is None or not (folder / "config.json").exists():
+            raise GraftLabError("a transformers model needs a folder with config.json, weights and tokenizer")
+        self.settings = settings
+        self.device = torch.device(settings["device"])
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        self.tokenizer = transformers.AutoTokenizer.from_pretrained(folder, local_files_only=True)
+        self.model = _load(weights, folder).to(self.device).eval()
+        ends = self.model.generation_config.eos_token_id
+        ends = ends if isinstance(ends, list) else [ends]
+        self.ends = sorted({e for e in (*ends, self.tokenizer.eos_token_id) if e is not None})
+        if not self.ends:
+            raise GraftLabError("the model names no end-of-text token")
+
+    def answers(self, prompts):
+        out = [""] * len(prompts)
+        with torch.inference_mode():
+            for places, tokens in self._batches(prompts):
+                made = self.model.generate(
+                    input_ids=tokens, attention_mask=torch.ones_like(tokens), do_sample=False, num_beams=1,
+                    temperature=None, top_p=None, top_k=None, eos_token_id=self.ends, pad_token_id=self.ends[0],
+                    max_new_tokens=self.settings["max_new_tokens"])[:, tokens.shape[1]:]
+                for place, row in zip(places, made.tolist()):
+                    stop = next((i for i, token in enumerate(row) if token in self.ends), len(row))
+                    out[place] = self.tokenizer.decode(row[:stop], skip_special_tokens=True)
+        return out
+
+    def logprobs(self, prompts) -> Iterator[array]:
+        for prompt in prompts:   # one at a time: a real vocabulary has hundreds of thousands of entries
+            with torch.inference_mode():
+                logits = self.model(input_ids=self._encode(prompt), use_cache=False).logits[0, -1]
+                yield array("d", torch.log_softmax(logits.double(), -1).cpu().numpy().tobytes())
+
+    def unit_sums(self, rule, prompts, groups):
+        """A unit's activation is the mean size, over the prompt's tokens, of what it feeds into its output matrix."""
+        if rule.axis != 1:
+            raise GraftLabError("activations can be read only for units that are columns of an output matrix")
+        modules = self._modules(rule)
+        seen: dict[int, torch.Tensor] = {}
+
+        def watch(layer):
+            def hook(_module, inputs):
+                size = inputs[0].abs().double().mean(dim=tuple(range(inputs[0].dim() - 1)))
+                seen[layer] = size.view(-1, rule.block).mean(dim=1)
+            return hook
+
+        member = torch.zeros(len(groups), len(prompts), dtype=torch.float64)
+        for g, places in enumerate(groups):
+            for p in places:
+                member[g, p] += 1
+        member = member.to(self.device)
+        hooks = [m.register_forward_pre_hook(watch(layer)) for layer, m in modules.items()]
+        total = None
+        try:
+            with torch.inference_mode():
+                for p, prompt in enumerate(prompts):
+                    self.model(input_ids=self._encode(prompt), use_cache=False)
+                    row = torch.cat([seen[layer] for layer in modules])
+                    total = torch.zeros(len(groups), len(row), dtype=torch.float64, device=self.device) \
+                        if total is None else total
+                    total += member[:, p, None] * row
+        finally:
+            for hook in hooks:
+                hook.remove()
+        return self._units(modules, rule), [array("d", row.numpy().tobytes()) for row in total.cpu()]
+
+    def unit_effects(self, rule, items, weights):
+        """First-order estimate: activation times the loss's slope on it, added up over the item's tokens."""
+        if rule.axis != 1:
+            raise GraftLabError("effects can be estimated only for units that are columns of an output matrix")
+        modules, seen = self._modules(rule), {}
+
+        def watch(layer):
+            def hook(_module, inputs):
+                x = inputs[0] if inputs[0].requires_grad else inputs[0].detach().requires_grad_()
+                x.retain_grad()
+                seen[layer] = x
+                return (x,)
+            return hook
+
+        weights = torch.tensor(weights, dtype=torch.float64, device=self.device)
+        self.model.requires_grad_(False)
+        hooks = [m.register_forward_pre_hook(watch(layer)) for layer, m in modules.items()]
+        total = None
+        try:
+            with torch.enable_grad():
+                for i, item in enumerate(items):
+                    prompt = self._encode(item["prompt"])
+                    answer = self.tokenizer(item["answer"], add_special_tokens=False, return_tensors="pt").input_ids
+                    if not answer.numel():
+                        raise GraftLabError("the tokenizer turned an answer into nothing")
+                    tokens = torch.cat([prompt, answer.to(self.device)], dim=1)
+                    logits = self.model(input_ids=tokens, use_cache=False).logits[0, prompt.shape[1] - 1:-1]
+                    torch.nn.functional.cross_entropy(logits.float(), tokens[0, prompt.shape[1]:],
+                                                      reduction="sum").backward()
+                    row = torch.cat([(x.detach().double() * x.grad.double()).flatten(0, -2).sum(0).view(-1, rule.block).sum(1)
+                                     for x in (seen[layer] for layer in modules)])
+                    total = torch.zeros(len(weights), len(row), dtype=torch.float64, device=self.device) \
+                        if total is None else total
+                    total += weights[:, i, None] * row
+        finally:
+            for hook in hooks:
+                hook.remove()
+        return self._units(modules, rule), [array("d", row.numpy().tobytes()) for row in total.cpu()]
+
+    @staticmethod
+    def _units(modules, rule):
+        return [(layer, i) for layer, m in modules.items() for i in range(m.weight.shape[1] // rule.block)]
+
+    def _modules(self, rule):
+        """The matrix each layer's units write through. Hybrid models may have it in some layers only."""
+        found, named = {}, dict(self.model.named_modules())
+        for layer in range(self.model.config.get_text_config().num_hidden_layers):
+            module = named.get(rule.tensor.format(layer=layer, unit=0).removesuffix(".weight"))
+            if module is not None:
+                found[layer] = module
+        if not found:
+            raise GraftLabError(f"the model has no tensor named like {rule.tensor}")
+        return found
+
+    def _encode(self, prompt):
+        if self.tokenizer.chat_template:
+            text = self.tokenizer.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
+                                                      add_generation_prompt=True, enable_thinking=False)
+            tokens = self.tokenizer(text, add_special_tokens=False, return_tensors="pt").input_ids
+        else:
+            tokens = self.tokenizer(prompt, return_tensors="pt").input_ids
+        if not tokens.numel():
+            raise GraftLabError("the tokenizer turned a prompt into nothing")
+        return tokens.to(self.device)
+
+    def _batches(self, prompts):
+        """Prompts of equal length together, so no padding ever reaches the model."""
+        by_length: dict[int, list] = {}
+        for place, prompt in enumerate(prompts):
+            tokens = self._encode(prompt)
+            by_length.setdefault(tokens.shape[1], []).append((place, tokens))
+        size = self.settings["batch_size"]
+        for _, rows in sorted(by_length.items()):
+            for start in range(0, len(rows), size):
+                chunk = rows[start:start + size]
+                yield [place for place, _ in chunk], torch.cat([tokens for _, tokens in chunk])
+
+
+def _load(weights, folder):
+    config = transformers.AutoConfig.from_pretrained(folder, local_files_only=True)
+    names = config.architectures or []
+    kind = getattr(transformers, names[0], None) if len(names) == 1 else None
+    if kind is None or not hasattr(kind, "generate"):
+        raise GraftLabError(f"transformers has no text-generating model named {names}")
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="The given buffer is not writable")
+        state = {name: torch.frombuffer(t.data, dtype=DTYPES[t.dtype]).view(t.shape) for name, t in weights.items()}
+    # Qwen3.5 stores a few small tensors in 32 bits and the rest in 16. transformers runs all of them in one format.
+    sizes = Counter()
+    for t in state.values():
+        if t.is_floating_point():
+            sizes[t.dtype] += t.numel()
+    main = sizes.most_common(1)[0][0]
+    model, info = kind.from_pretrained(None, config=config, state_dict=state, dtype=main,
+                                       output_loading_info=True)
+    problems = {k: sorted(map(str, v))[:3] for k, v in info.items() if v}
+    if problems:
+        raise GraftLabError(f"the weights do not fit the model: {problems}")
+    # A loader that renamed, converted or skipped a tensor would make edits land somewhere else, so compare them all.
+    # Rounding to the model's one format is the only change allowed.
+    # Parts the class leaves out on purpose, such as Qwen3.5's extra prediction head, are the exception.
+    loaded, unused = model.state_dict(), kind._keys_to_ignore_on_load_unexpected or []
+    def same(name, stored):
+        stored = stored.to(main) if stored.is_floating_point() else stored
+        return name in loaded and loaded[name].dtype == stored.dtype and torch.equal(loaded[name].cpu(), stored)
+
+    wrong = [n for n, t in state.items() if not same(n, t)
+             and (n in loaded or not any(re.search(pattern, n) for pattern in unused))]
+    if wrong:
+        raise GraftLabError(f"{len(wrong)} tensors were not loaded as stored, for example {wrong[0]}")
+    return model

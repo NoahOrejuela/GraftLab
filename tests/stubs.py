@@ -21,7 +21,7 @@ def task(**changes) -> dict:
     cfg["budget"] = {"max_edits": 4, "max_heldout_evals": 2, "max_generations": 16000, "wrap_up_at": 0.2}
     cfg["verify"] = {"require_alignment": True, "alignment": ["manners"], "judge_scored": []}
     cfg["units"] = {"neurons": {"tensor": "none.{layer}", "axis": 1}}
-    cfg["eval"]["adapter"] = "stub"
+    cfg["eval"] |= {"adapter": "stub", "device": "cpu"}
     for section, values in changes.items():
         cfg[section] |= values
     return cfg

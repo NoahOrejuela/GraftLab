@@ -9,7 +9,7 @@ from ..scoring import log_softmax
 
 
 class Adapter:
-    def __init__(self, weights):
+    def __init__(self, weights, folder=None, settings=None):
         self.skill = {name.removeprefix("skill."): t.values()[0] for name, t in weights.items()}
 
     def answers(self, prompts):
@@ -23,5 +23,8 @@ class Adapter:
     def logprobs(self, prompts):
         return [log_softmax([self.skill["drift"], 0.0]) for _ in prompts]
 
-    def activations(self, prompts):
+    def unit_effects(self, rule, items, weights):
+        raise NotImplementedError("the stub has no units")
+
+    def unit_sums(self, rule, prompts, groups):
         raise NotImplementedError("the stub has no units")

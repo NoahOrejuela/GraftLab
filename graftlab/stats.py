@@ -42,6 +42,17 @@ def exact(threshold: float) -> Fraction:
     return Fraction(repr(threshold))
 
 
+def fell(before: Paired, after: Paired, confidence: float) -> bool:
+    """Whether the gain dropped by more than chance explains.
+
+    Both are gains over the same base. They are treated as independent samples, which overstates chance when they share
+    items, so a drop has to be plain to count.
+    """
+    drop = float(before.gain - after.gain)
+    spread = sum((p.discordance - float(p.gain) ** 2) / p.n for p in (before, after)) ** 0.5
+    return drop > 0 and drop > _z(confidence) * spread
+
+
 def lower_bound(p: Paired, confidence: float) -> Fraction:
     """One-sided bootstrap lower bound of the gain: the (1 - confidence) quantile."""
     alpha = 1.0 - confidence

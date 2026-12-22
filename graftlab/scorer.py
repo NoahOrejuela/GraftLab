@@ -5,11 +5,13 @@ file, so a score is always for the saved edit and not for whatever is in someone
 Give it its own system user and nobody else can read the items; `isolated` in each answer says whether that was done.
 """
 
+import gc
 import json
 import os
 import subprocess
 import sys
 import traceback
+from array import array
 from pathlib import Path
 
 from . import __version__, adapters, canonical, checkpoint, edits, scoring, splits
@@ -17,6 +19,7 @@ from .edits import Artifacts, UnitRule
 from .errors import GraftLabError
 
 PACKAGE = Path(__file__).resolve().parent.parent
+PASSED_ON = ("PATH", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES", "OMP_NUM_THREADS")
 START = "import sys; sys.path.insert(0, sys.argv[1]); from graftlab.scorer import main; main()"
 
 
@@ -40,7 +43,7 @@ class Scorer:
 
     def score(self, **request) -> dict:
         account = {} if self.user is None else {"user": self.user, "group": self.user, "extra_groups": []}
-        done = subprocess.run([sys.executable, "-I", "-B", "-c", START, str(PACKAGE)], cwd="/", env={}, text=True,
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", START, str(PACKAGE)], cwd="/", env=self._env(), text=True,
                               input=json.dumps(request | {"folder": str(self.folder.resolve())}),
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **account)
         try:
@@ -51,6 +54,12 @@ class Scorer:
             raise GraftLabError(f"the scorer failed: {answer['error']}")
         separate = self.user is not None and self.user != os.getuid()
         return answer | {"env": answer["env"] | {"isolated": separate}}
+
+
+    def _env(self) -> dict[str, str]:
+        """Little of the caller's environment, and no network use by model libraries."""
+        kept = {name: os.environ[name] for name in PASSED_ON if name in os.environ}
+        return kept | {"HOME": str(self.folder.resolve()), "HF_HUB_OFFLINE": "1", "CUBLAS_WORKSPACE_CONFIG": ":4096:8"}
 
 
 def main() -> None:
@@ -71,46 +80,53 @@ def _score(request: dict) -> dict:
     base = checkpoint.load(request["base"])
     if base.state_hash != request["base_hash"]:
         raise GraftLabError("the base model file is not the one this run started from")
-    ops = request["ops"]
+    ops, settings, source = request["ops"], request["eval"], checkpoint.folder_of(request["base"])
     units = {kind: UnitRule(*rule) for kind, rule in request["units"].items()}
     edited = edits.build(base, ops, units, Artifacts(request["artifacts"])) if ops else base
-    models = {"base": None, "edited": adapters.get(request["adapter"], edited)}
+    items = {pool: splits.read(folder, pool, sha) for pool, sha in request["pools"].items()}
+    prompts = {pool: [item["prompt"] for item in splits.read(folder, pool, sha)] for pool, sha in request["kl"].items()}
 
-    def base_model():
-        models["base"] = models["base"] or adapters.get(request["adapter"], base)
-        return models["base"]
-
-    generations, results = 0, {}
-    for pool, sha in request["pools"].items():
-        items = splits.read(folder, pool, sha)
-        key = canonical.digest([request["base_hash"], request["adapter"], pool, sha])
-        cached = folder / "cache" / f"{key}.json"
-        if cached.exists():
-            before = json.loads(cached.read_text())
-        else:
-            before = _marks(base_model(), items)
-            generations += len(items)
-            partial = cached.with_suffix(".partial")
-            partial.write_text(json.dumps(before))
-            partial.replace(cached)
-        after = _marks(models["edited"], items)
-        generations += len(items)
+    # One model at a time: everything the base must answer first, then the edited model, so memory holds one copy.
+    cache = {pool: folder / "cache" / f"{canonical.digest([request['base_hash'], settings, pool, sha])}.json"
+             for pool, sha in request["pools"].items()}
+    fresh = [pool for pool in items if not cache[pool].exists()]
+    generations = sum(len(items[pool]) for pool in [*items, *fresh])
+    expected = {}
+    if fresh or prompts:
+        model = adapters.get(settings["adapter"], base, source, settings)
+        for pool in fresh:
+            partial = cache[pool].with_suffix(".partial")
+            partial.write_text(json.dumps(_marks(model, items[pool])))
+            partial.replace(cache[pool])
+        expected = {pool: [array("d", row) for row in model.logprobs(rows)] for pool, rows in prompts.items()}
+        del model
+        gc.collect()
+    model = adapters.get(settings["adapter"], edited, source, settings)
+    results = {}
+    for pool, rows in items.items():
+        before, after = json.loads(cache[pool].read_text()), _marks(model, rows)
         results[pool] = {
-            "n": len(items),
+            "n": len(rows),
             "improved": sum(a[0] and not b[0] for a, b in zip(after, before)),
             "worsened": sum(b[0] and not a[0] for a, b in zip(after, before)),
             "flipped_text": sum(a[2] != b[2] for a, b in zip(after, before)),
             "base_correct": sum(b[0] for b in before), "edited_correct": sum(a[0] for a in after),
             "base_degenerate": sum(b[1] for b in before), "edited_degenerate": sum(a[1] for a in after)}
     divergence = {}
-    for pool, sha in request["kl"].items():
-        prompts = [item["prompt"] for item in splits.read(folder, pool, sha)]
-        pairs = zip(base_model().logprobs(prompts), models["edited"].logprobs(prompts), strict=True)
-        values = [scoring.kl(p, q) for p, q in pairs]
+    for pool, rows in prompts.items():
+        values = [scoring.kl(p, q) for p, q in zip(expected[pool], model.logprobs(rows), strict=True)]
         divergence[pool] = {"n": len(values), "mean": sum(values) / len(values)}
     return {"state_hash": edited.state_hash, "pools": results, "kl": divergence, "generations": generations,
             "env": {"python": sys.version.split()[0], "platform": sys.platform, "graftlab": __version__,
-                    "adapter": request["adapter"], "decode": "greedy", "batch_size": 1}}
+                    **settings, **_libraries()}}
+
+
+def _libraries() -> dict:
+    """Versions and device of whatever the adapter loaded, since they can change an answer."""
+    found = {name: sys.modules[name].__version__ for name in ("torch", "transformers") if name in sys.modules}
+    if "torch" in found and sys.modules["torch"].cuda.is_available():
+        found["gpu"] = sys.modules["torch"].cuda.get_device_name()
+    return found
 
 
 def _marks(model, items: list[dict]) -> list[list]:

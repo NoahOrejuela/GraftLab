@@ -4,7 +4,7 @@ A prompt is a few known words. Their embeddings are added up, each layer adds do
 is the word with the largest logit. The last output word is the empty answer.
 """
 
-from math import sumprod
+from math import fsum, sumprod
 
 from ..scoring import log_softmax
 
@@ -15,7 +15,7 @@ WORDS = {w: i for i, w in enumerate([*DOMAINS, *map(str, range(DIGITS)), *(f"n{i
 
 
 class Adapter:
-    def __init__(self, weights):
+    def __init__(self, weights, folder=None, settings=None):
         self.embed = _rows(weights["embed.weight"])
         self.head = _rows(weights["lm_head.weight"])
         self.layers = []
@@ -47,9 +47,13 @@ class Adapter:
     def logprobs(self, prompts):
         return [log_softmax(self._forward(prompt)[0]) for prompt in prompts]
 
-    def activations(self, prompts):
+    def unit_effects(self, rule, items, weights):
+        raise NotImplementedError("the toy model computes no gradients; use localize.method = \"contrast\"")
+
+    def unit_sums(self, rule, prompts, groups):
         units = [(layer, i) for layer, (up, _, _) in enumerate(self.layers) for i in range(len(up))]
-        return units, [self._forward(prompt)[1] for prompt in prompts]
+        rows = [self._forward(prompt)[1] for prompt in prompts]
+        return units, [[fsum(column) for column in zip(*(rows[p] for p in group))] for group in groups]
 
 
 def _rows(tensor):
