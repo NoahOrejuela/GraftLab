@@ -1,0 +1,307 @@
+"""One GraftLab run. The driver, a person or a model, may only do what these methods allow.
+
+Everything the run knows is in its ledger, so a run can be closed and opened again at any point. Nothing here trusts a
+number the caller supplies: scores come from the scorer, thresholds from the task record, verdicts from the gate.
+"""
+
+import math
+from pathlib import Path
+
+from . import canonical, checkpoint, config, edits, gate, splits, stats
+from .checkpoint import Weights
+from .edits import Artifacts
+from .errors import GraftLabError, Refused
+from .ledger import Ledger
+from .scorer import Scorer
+
+REPORT = "Go to the final check or the export."
+
+
+class Run:
+    def __init__(self, folder: str | Path, scorer_user: int | None = None):
+        """Open an existing run."""
+        self.folder = Path(folder)
+        if not (self.folder / "ledger.sqlite").exists():
+            raise GraftLabError(f"there is no run in {self.folder}")
+        self.ledger = Ledger(self.folder / "ledger.sqlite")
+        try:
+            self._load(scorer_user)
+        except BaseException:
+            self.ledger.close()
+            raise
+
+    def _load(self, scorer_user: int | None) -> None:
+        self.ledger.verify()
+        self.task_record = self.ledger.get("R1")
+        self.cfg = self.task_record["body"]["config"]
+        self.units = config.unit_rules(self.cfg)
+        self.artifacts = Artifacts(self.folder / "artifacts")
+        self.base_path = Path(self.task_record["body"]["base_path"])
+        self.base: Weights = checkpoint.load(self.base_path)
+        if self.base.state_hash != self.task_record["base"]:
+            raise GraftLabError("the base model file is not the one this run started from")
+        self._pools = self.ledger.get("R2")["body"]["pools"]
+        self._scorer = Scorer(self.folder / "scorer", scorer_user)
+
+    @classmethod
+    def create(cls, folder: str | Path, cfg: dict, base_path: str | Path, sources: dict[str, list[dict]],
+               scorer_user: int | None = None) -> "Run":
+        """Validate the task, build the pools and start the ledger."""
+        config.validate(cfg)
+        pools, record = splits.build(cfg, sources)
+        base = checkpoint.load(base_path)
+        folder = Path(folder)
+        folder.mkdir(parents=True)
+        for name in ("artifacts", "dev"):
+            (folder / name).mkdir()
+        for name, items in pools.items():
+            if splits.may_read(name):
+                (folder / "dev" / f"{name}.jsonl").write_bytes(splits.encode(items))
+        Scorer(folder / "scorer", scorer_user).install(pools)
+        ledger = Ledger(folder / "ledger.sqlite")
+        ledger.append("task", {"config": cfg, "base_path": str(Path(base_path).resolve()),
+                               "parameters": base.parameters}, base=base.state_hash)
+        ledger.append("splits", record, parents=["R1"], base=base.state_hash)
+        ledger.close()
+        return cls(folder, scorer_user)
+
+    def close(self) -> None:
+        self.ledger.close()
+
+    # What the driver can look at
+
+    def dev_items(self, pool: str = "dev") -> list[dict]:
+        if pool not in self._pools or not splits.may_read(pool):
+            raise Refused("hidden_pool", f"{pool} is not a pool the driver may read.")
+        return splits.read(self.folder / "dev", pool, self._pools[pool]["sha256"])
+
+    def kept(self) -> dict | None:
+        """The edit record that is kept now, if any."""
+        for verdict in reversed(self.ledger.find("verdict", stage="candidate")):
+            decision = verdict["body"]["decision"]
+            newest = self.ledger.find("verdict", edit=verdict["edit"], stage="candidate")[-1]
+            if decision == "keep" and newest["id"] == verdict["id"]:
+                return self.edit(verdict["edit"])
+        return None
+
+    def edit(self, edit_id: str) -> dict:
+        found = self.ledger.find("edit", edit=edit_id)
+        if not found:
+            raise Refused("unknown_edit", f"No edit {edit_id} was proposed.", "Call propose_edit first.")
+        return found[0]
+
+    def working(self) -> Weights:
+        """The base with the kept edit applied."""
+        kept = self.kept()
+        return edits.build(self.base, kept["body"]["ops"], self.units, self.artifacts) if kept else self.base
+
+    def budget(self) -> dict:
+        limits = self.cfg["budget"]
+        used = sum(r["body"]["generations"] for r in self.ledger.all() if "generations" in r["body"])
+        return {"edits": [len(self.ledger.find("edit")), limits["max_edits"]],
+                "heldout_looks": [len(self.ledger.find("eval", pool="held_out")), limits["max_heldout_evals"]],
+                "generations": [used, limits["max_generations"]],
+                "generations_before_wrap_up": limits["max_generations"] * (1 - limits["wrap_up_at"]) - used}
+
+    # What the driver can do, in the order a run does it
+
+    def baseline(self) -> dict:
+        """Score the base model twice. Any answer that flips is noise from the setup, not from an edit."""
+        if found := self.ledger.find("baseline"):
+            return found[0]
+        pools = ["dev", "held_out", *self._behavior_pools("guard")]
+        answer = self._score([], pools, [])
+        scores = {p: r["base_correct"] / r["n"] for p, r in answer["pools"].items()}
+        flips = {p: r["flipped_text"] for p, r in answer["pools"].items()}
+        return self._append("baseline", answer, {"scores": scores, "flips": flips, "noisy": any(flips.values()),
+                                                 "target_met": scores["held_out"] >= self.cfg["task"]["target"]}, ["R2"])
+
+    def check_edit(self, ops: list[dict]) -> dict:
+        """Try an edit in memory. Costs nothing and records nothing."""
+        scope = self.cfg["scope"]
+        return edits.check(self.base, ops, self.units, self.artifacts, scope["protected_tensors"],
+                           scope["changed_fraction_cap"])[0]
+
+    def propose_edit(self, ops: list[dict], rationale: str = "") -> dict:
+        self._need_open()
+        self._need("baseline", self.ledger.find("baseline"), "Score the base model first.")
+        report = self.check_edit(ops)
+        name = edits.edit_id(ops)
+        if found := self.ledger.find("edit", edit=name):
+            return found[0]
+        used, limit = self.budget()["edits"]
+        if used >= limit:
+            raise Refused("max_edits", f"Edits proposed: {used} of {limit}.", REPORT)
+        return self.ledger.append("edit", {"ops": ops, "rationale": rationale, "check": report}, edit=name,
+                                  parents=["R1"], base=self.base.state_hash)
+
+    def predict(self, edit_id: str, gain: float, side_effects: str) -> dict:
+        """Save what the driver expects, before any hidden item is scored."""
+        self._need_open()
+        self.edit(edit_id)
+        if self.ledger.find("eval", edit=edit_id, pool="held_out"):
+            raise Refused("prediction", "This edit was already scored on held-out.")
+        if isinstance(gain, bool) or not isinstance(gain, (int, float)) or not math.isfinite(gain):
+            raise Refused("prediction", "The expected gain must be a number.")
+        return self.ledger.append("prediction", {"gain": gain, "side_effects": side_effects}, edit=edit_id,
+                                  parents=[self.edit(edit_id)["id"]], base=self.base.state_hash)
+
+    def run_eval(self, edit_id: str, pool: str) -> dict:
+        """Score an edit on "dev" or, once per edit, on "held_out"."""
+        if pool not in ("dev", "held_out"):
+            raise Refused("pool", f"run_eval does not score {pool}.", "Final is scored only by the final check.")
+        edit = self._sound(edit_id)
+        if found := self.ledger.find("eval", edit=edit_id, pool=pool):
+            return found[0]
+        self._need_open()
+        parents, rules = [edit["id"]], self.cfg["gate"]
+        if pool == "held_out":
+            dev = self._need("dev_first", self.ledger.find("eval", edit=edit_id, pool="dev"), "Score it on dev first.")
+            prediction = self._need("prediction", self.ledger.find("prediction", edit=edit_id),
+                                    "Save a prediction first.")
+            used, limit = self.budget()["heldout_looks"]
+            if used >= limit:
+                raise Refused("max_heldout_evals", f"Held-out looks used: {used} of {limit}.", REPORT)
+            floor, seen = dev["body"]["gain_floor"], dev["body"]["gain"]
+            # The brief stops whenever the floor is above max_gain_floor. That would also stop a large, obvious repair,
+            # because it flips many answers, so a dev gain above its own floor may still use a look.
+            if floor is not None and floor > max(rules["max_gain_floor"], seen):
+                raise Refused("gain_floor", f"The edit flips so many answers that held-out could only resolve a gain "
+                              f"of {floor:.3f}; dev showed {seen:.3f}.", "No look was spent.")
+            parents += [dev["id"], prediction["id"]]
+        self._afford([pool])
+        answer = self._score(edit["body"]["ops"], [pool], [], edit)
+        body = gate.describe(answer["pools"][pool], rules["confidence"])
+        floor = stats.gain_floor(self.cfg["pools"]["task"]["held_out"], body["discordance"], rules["margin"],
+                                 rules["confidence"], rules["power"])
+        return self._append("eval", answer, body | {"pool": pool, "gain_floor": floor, "scoring": self._scoring("task")},
+                            parents, edit_id)
+
+    def guard_report(self, edit_id: str, mode: str = "screen") -> dict:
+        """`screen` measures KL on dev text. `full` scores every protected behavior, after the held-out look."""
+        if mode not in ("screen", "full"):
+            raise Refused("mode", f"guard_report has no mode {mode}.")
+        edit = self._sound(edit_id)
+        if found := self.ledger.find("guard", edit=edit_id, mode=mode):
+            return found[0]
+        self._need_open()
+        parents = [edit["id"]]
+        if mode == "full":
+            parents.append(self._need("held_out_first", self.ledger.find("eval", edit=edit_id, pool="held_out"),
+                                      "Score it on held-out first.")["id"])
+        return self._guard(edit, mode, "guard" if mode == "full" else "dev", parents)
+
+    def accept(self, edit_id: str, decision: str, records: list[str] = ()) -> dict:
+        """Keep an edit if the gate agrees, or revert it. Reverting is always allowed."""
+        edit = self.edit(edit_id)
+        if decision == "revert":
+            return self._verdict(edit, {"decision": "revert", "failed": [], "checks": []}, "candidate", "revert",
+                                 [edit["id"]])
+        if decision != "keep":
+            raise Refused("decision", "The decision must be keep or revert.")
+        if found := self.ledger.find("verdict", edit=edit_id, stage="candidate"):
+            return found[-1]   # a verdict is not reopened by asking again
+        self._need_open()
+        self.ledger.verify()
+        cited = [self.ledger.get(r) for r in records]
+        kinds = {(r["kind"], r["body"].get("pool") or r["body"].get("mode")): r for r in cited}
+        if len(cited) != 2 or set(kinds) != {("eval", "held_out"), ("guard", "full")} or \
+                any(r["body"]["state_hash"] != edit["body"]["check"]["state_hash"] or r["base"] != self.base.state_hash
+                    for r in cited):
+            raise Refused("records", "Keep needs exactly this edit's held-out eval record and its full guard record.")
+        held_out, guard = kinds["eval", "held_out"]["body"], kinds["guard", "full"]["body"]
+        verdict = gate.decide_candidate(held_out, guard["protected"], guard["kl"], self.cfg["gate"])
+        return self._verdict(edit, verdict, "candidate", "keep", [edit["id"], *(r["id"] for r in cited)])
+
+    def final_check(self) -> dict:
+        """Score the kept edit once on fresh items. Nothing may be proposed afterwards."""
+        if found := self.ledger.find("verdict", stage="final"):
+            return found[0]
+        edit = self.kept()
+        if edit is None:
+            raise Refused("nothing_kept", "No edit is kept, so there is nothing to confirm.")
+        guard = self.ledger.find("guard", edit=edit["edit"], mode="full")[0]
+        answer = self._score(edit["body"]["ops"], ["final", *self._behavior_pools("final")], ["kl.final"], edit)
+        rules = self.cfg["gate"]
+        protected = self._protected(answer, "final")
+        verdict = gate.decide_final(answer["pools"]["final"], guard["body"]["protected"], protected,
+                                    answer["kl"]["kl.final"]["mean"], rules)
+        task = gate.describe(answer["pools"]["final"], rules["single_look_confidence"]) | {"scoring": self._scoring("task")}
+        record = self._append("final", answer, {"task": task, "protected": protected,
+                                                "kl": answer["kl"]["kl.final"]["mean"]},
+                              [edit["id"], guard["id"]], edit["edit"])
+        return self._verdict(edit, verdict, "final", "confirm", [record["id"], guard["id"]])
+
+    # Shared parts
+
+    def _score(self, ops, pools, kl, edit=None) -> dict:
+        answer = self._scorer.score(
+            base=str(self.base_path), base_hash=self.base.state_hash, ops=ops, adapter=self.cfg["eval"]["adapter"],
+            units={k: [r.tensor, r.axis, r.block] for k, r in self.units.items()},
+            artifacts=str(self.artifacts.folder.resolve()),
+            pools={p: self._pools[p]["sha256"] for p in pools}, kl={p: self._pools[p]["sha256"] for p in kl})
+        want = edit["body"]["check"]["state_hash"] if edit else self.base.state_hash
+        if answer["state_hash"] != want:
+            raise GraftLabError("the scorer rebuilt a different model than the one that was checked")
+        return answer
+
+    def _append(self, kind, answer, body, parents, edit=None) -> dict:
+        body = body | {"state_hash": answer["state_hash"], "generations": answer["generations"]}
+        return self.ledger.append(kind, body, parents=parents, base=self.base.state_hash, edit=edit, env=answer["env"])
+
+    def _guard(self, edit, mode, stage, parents) -> dict:
+        pools = self._behavior_pools(stage) if mode == "full" else []
+        self._afford(pools)
+        answer = self._score(edit["body"]["ops"], pools, [f"kl.{stage}"], edit)
+        body = {"mode": mode, "kl": answer["kl"][f"kl.{stage}"]["mean"], "protected": self._protected(answer, stage)}
+        return self._append("guard", answer, body, parents, edit["edit"])
+
+    def _protected(self, answer, stage) -> dict:
+        rules, out = self.cfg["gate"], {}
+        for pool, result in answer["pools"].items():
+            if pool.startswith(stage + "."):
+                behavior = pool.partition(".")[2]
+                n = sum(self.cfg["pools"][f"protected_{s}"][behavior] for s in ("guard", "final"))
+                out[behavior] = gate.describe(result, rules["pooled_final_confidence"]) | {
+                    "scoring": self._scoring(behavior),
+                    "cap_floor": stats.cap_floor(n, rules["assumed_protected_discordance"],
+                                                 rules["pooled_final_confidence"], rules["power"])}
+        return out
+
+    def _verdict(self, edit, verdict, stage, asked, records) -> dict:
+        body = verdict | {"stage": stage, "asked": asked, "state_hash": edit["body"]["check"]["state_hash"],
+                          "gate": canonical.digest(self.cfg["gate"])}
+        return self.ledger.append("verdict", body, parents=records, edit=edit["edit"], base=self.base.state_hash)
+
+    def _behavior_pools(self, stage) -> list[str]:
+        return [f"{stage}.{b}" for b in self.cfg["task"]["protected"]]
+
+    def _scoring(self, benchmark) -> str:
+        return "judge" if benchmark in self.cfg["verify"]["judge_scored"] else "rule"
+
+    def _sound(self, edit_id) -> dict:
+        edit = self.edit(edit_id)
+        if not edit["body"]["check"]["ok"]:
+            raise Refused("check_edit", f"{edit_id} failed: {', '.join(edit['body']['check']['failed'])}.",
+                          "Propose a different edit.")
+        return edit
+
+    def _afford(self, pools) -> None:
+        cost = sum(self._pools[p]["n"] for p in pools)
+        left = self.budget()["generations_before_wrap_up"]
+        if cost > left:
+            raise Refused("max_generations", f"This needs {cost} generations and {max(0, math.floor(left))} are left "
+                          "before the share kept for the final check.", REPORT)
+
+    def _need_open(self) -> None:
+        if self.ledger.find("final") or self.ledger.find("verdict", stage="final"):
+            raise Refused("run_finished", "The final items were scored, so this run is closed.", "Start a new run.")
+        if kept := self.kept():
+            raise Refused("one_edit_per_run", f"{kept['edit']} is kept, and a run keeps one edit.",
+                          "Run the final check, or revert it.")
+
+    @staticmethod
+    def _need(rule, found, next_step) -> dict:
+        if not found:
+            raise Refused(rule, "A record this step depends on is missing.", next_step)
+        return found[-1]

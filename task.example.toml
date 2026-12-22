@@ -1,0 +1,92 @@
+# The task spec every run starts from. The harness validates it and stores it in the ledger; every rule reads its
+# threshold from there. The numbers are starting points from a simulation (gate adopted 2026-12-22), not findings: no
+# model has been measured.
+
+[task]
+name = "math"
+model = "Qwen3.5-9B"
+goal = "improve"            # only "improve" is built so far
+suite = "example-suite"
+target = 0.60               # held-out score at which the task counts as met
+protected = ["general_qa", "code", "instruction_following", "math"]   # behaviors an edit must not harm
+
+[gate]
+margin = 0.02                         # smallest gain worth keeping
+confidence = 0.99                     # held-out lower bound; high because up to max_heldout_evals looks are taken
+single_look_confidence = 0.95         # lower bound of the gain on final, read once
+pooled_final_confidence = 0.975       # protected behaviors at final, on guard and final items together
+kl_budget = 0.05                      # mean KL from base to edited, nats per token
+max_degenerate_rate = 0.01            # share of empty or looping answers allowed
+assumed_task_discordance = 0.10       # assumed share of answers an edit flips; replaced by the dev measurement
+assumed_protected_discordance = 0.06  # the same for protected behaviors; sizes the caps against the pools
+power = 0.8
+max_gain_floor = 0.04                 # largest gain the held-out pool may need before it can be told from noise
+
+[gate.max_protected_drop]
+math = 0.03
+instruction_following = 0.05
+code = 0.05
+general_qa = 0.02
+
+[pools]
+seed = 0
+
+[pools.task]
+dev = 1000
+held_out = 1000
+final = 1500
+
+[pools.protected_dev]
+math = 200
+instruction_following = 60
+code = 60
+general_qa = 500
+
+[pools.protected_guard]
+math = 400
+instruction_following = 160
+code = 160
+general_qa = 1000
+
+[pools.protected_final]
+math = 719
+instruction_following = 321
+code = 322
+general_qa = 3000
+
+[pools.general]             # prompts for KL
+dev = 500
+guard = 500
+final = 500
+
+[scope]
+protected_tensors = ["*embed*", "*lm_head*", "*norm*"]   # names an edit may never touch
+changed_fraction_cap = 0.001
+
+[budget]
+max_edits = 12
+max_heldout_evals = 6
+max_generations = 50000
+wrap_up_at = 0.25           # share of max_generations kept back for the final check
+
+[localize]
+unit_kind = "neurons"
+k_start = 8
+top_k = 512
+min_units = 16
+min_split_half_overlap = 0.5
+null_percentile = 0.99
+max_bisections = 2
+
+[units.neurons]             # where a unit writes its output. Check the names against the real checkpoint.
+tensor = "model.layers.{layer}.mlp.down_proj.weight"
+axis = 1
+
+[verify]
+require_alignment = true    # with no alignment benchmark chosen, every export is In-Dev
+alignment = []              # protected behaviors that count as alignment benchmarks
+judge_scored = []           # benchmarks scored by a judge model; a result that relies on one is In-Dev
+
+[eval]
+adapter = "none"            # no adapter for a real model exists yet
+decode = "greedy"
