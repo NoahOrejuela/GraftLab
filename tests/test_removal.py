@@ -15,6 +15,7 @@ from graftlab.export import export
 from graftlab.harness import Run
 from graftlab.removal import run_removal
 from tests import stubs
+from tests.test_heal import HEAL, pretend
 
 DOWN = "layers.{layer}.mlp.down_proj.weight"
 
@@ -179,6 +180,30 @@ class ToyRuns(unittest.TestCase):
         self.assertGreater(run.ledger.find("eval", pool="dev")[0]["body"]["gain"], 0.3)   # it does help the task
         self.assertEqual((run.kept(), run.ledger.find("eval", pool="held_out")), (None, []))
         self.assertTrue(export(run, self.folder / "out", result["edit"]).name.endswith("In-Dev"))
+
+
+    def test_a_healed_removal_is_judged_first_and_the_unhealed_one_is_the_fallback(self):
+        """The healer here is a stand-in: it changes one bit, or wipes every matrix it may train."""
+        def one_bit(edited, names):
+            raw = bytearray(edited[names[0]].data)
+            raw[0] ^= 1
+            return {names[0]: Tensor(edited[names[0]].dtype, edited[names[0]].shape, bytes(raw))}
+
+        def wipe(edited, names):
+            return {n: Tensor(edited[n].dtype, edited[n].shape, bytes(len(edited[n].data))) for n in names}
+
+        for change, kept in ((one_bit, True), (wipe, False)):
+            with self.subTest(change.__name__):
+                fake, patches = pretend(change)
+                with patches[0], patches[1]:
+                    cfg = task()
+                    cfg["heal"] |= HEAL | {"targets": ["layers.*"]}
+                    run = self.start("planted", 3, cfg)
+                    result = run_removal(run)
+                self.assertEqual(result["end"], "confirmed")
+                self.assertEqual(result["edit"] == result["healing"]["healed"], kept)
+                removed = {op["tensor"] for op in run.edit(result["edits"][0]["edit"])["body"]["ops"]}
+                self.assertFalse(removed & set(fake.heal.call_args.args[5]))   # what was removed is never trained
 
 
 class Rules(unittest.TestCase):

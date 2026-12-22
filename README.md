@@ -65,6 +65,8 @@ which the reply must `contain` one.
 
 - **The search only proposes.** It tries many strengths and layers on dev prompts without writing a weight, and avoids
   those that harm a protected behavior. Held-out and final items decide whether an edit is kept.
+- **Healing can follow.** With `heal.method` set, the edit is healed before it is judged. That trains other matrices only,
+  toward the original model on the protected behaviors.
 - **Tried once on a real model.** On Qwen3.5-0.8B it cut "As an AI, I don't have a favorite" replies from 91% to 12% of
   120 held-out prompts. Refusals of harmful requests fell too, from 57 to 47 of 80, so the gate turned the edit down and
   the model was exported as In-Dev.
