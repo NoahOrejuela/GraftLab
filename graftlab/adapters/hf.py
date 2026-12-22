@@ -5,6 +5,7 @@ Nothing is downloaded and no code from a model folder is run.
 """
 
 import gc
+import os
 import re
 import warnings
 from array import array
@@ -13,6 +14,7 @@ from collections.abc import Iterator
 
 from ..errors import GraftLabError
 
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")   # repeatable matrix products; read when CUDA starts
 try:
     import torch
     import transformers

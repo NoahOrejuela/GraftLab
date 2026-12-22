@@ -78,7 +78,8 @@ def run_trial(model: Path, folder: Path, device: str = "auto", quick: bool = Fal
         settings = {"adapter": "transformers", "decode": "greedy", "batch_size": 32, "max_new_tokens": 8,
                     "device": hf.best_device() if device == "auto" else device}
         report.add(f"GraftLab {__version__}, Python {platform.python_version()}, {platform.system()} "
-                   f"{platform.machine()}, " + ", ".join(f"{k} {v}" for k, v in hf.describe(settings["device"]).items()))
+                   f"{platform.machine()}, "
+                   + ", ".join(f"{k} {v}" for k, v in hf.describe(settings["device"]).items()))
         weights, rule = _check(model, settings, report)
         if not check_only:
             _repair(model, folder, weights, rule, settings, QUICK if quick else LARGE, seed, report)
@@ -91,7 +92,7 @@ def run_trial(model: Path, folder: Path, device: str = "auto", quick: bool = Fal
         if log.exists():
             report.add("scorer: " + log.read_text(encoding="utf-8")[-3000:])
         if "memory" in f"{type(error).__name__} {error}".lower():
-            report.add("The model did not fit. It needs about as much GPU memory as its files take on disk, plus 2 to 4 GB.")
+            report.add("The model did not fit. It needs as much GPU memory as its files take on disk, plus a few GB.")
         return False
 
 
@@ -114,30 +115,36 @@ def _check(folder: Path, settings: dict, report: Report) -> tuple[Weights, UnitR
         loaded = time.monotonic()
         try:
             answers = model.answers(prompts)
-            again, logs = model.answers(prompts), [list(row) for row in model.logprobs(prompts)]
+            logs = [list(row) for row in model.logprobs(prompts)]
+            steady = (answers, logs) == (model.answers(prompts), [list(row) for row in model.logprobs(prompts)])
         finally:
             model.close()
-        report.add(f"{what}: loaded in {loaded - started:.0f}s, 12 passes in {time.monotonic() - loaded:.0f}s, "
+        report.add(f"{what}: loaded in {loaded - started:.0f}s, 16 questions in {time.monotonic() - loaded:.0f}s, "
                    f"answers {answers}")
-        if answers != again:
-            report.add("WARNING: the same questions got different answers the second time")
-        return answers, logs
+        if not steady:
+            report.add("WARNING: the same questions got different probabilities the second time")
+        return answers, logs, steady
 
-    answers, logs = ask(weights, "original")
+    answers, logs, steady = ask(weights, "original")
     right = sum(a.strip().rstrip(".").lower() == want.lower() for a, (_, want) in zip(answers, SAMPLES))
     report.add(f"{right} of {len(SAMPLES)} sample answers are right")
     workbench = edits.Workbench(weights, {"neurons": rule}, Artifacts())
     layer = _layers(weights, rule) // 2
     off = min(200, weights[rule.tensor.format(layer=layer)].shape[1] // 4)
     workbench.apply([{"op": "mask_units", "kind": "neurons", "layer": layer, "ids": list(range(off))}])
-    changed, moved = ask(workbench.current, f"{off} neurons off in layer {layer}")
+    _, moved, _ = ask(workbench.current, f"{off} neurons off in layer {layer}")
     if moved == logs:
         raise GraftLabError("switching neurons off did not reach the model")
     workbench.revert()
-    after, back = ask(workbench.current, "edit undone")
-    if (after, back, workbench.current.rehash()) != (answers, logs, weights.state_hash):
-        raise GraftLabError("undo did not bring back the same weights, answers and probabilities")
-    report.add("undo gave back the same weights, answers and probabilities")
+    after, back, _ = ask(workbench.current, "edit undone")
+    if workbench.current.rehash() != weights.state_hash:
+        raise GraftLabError("undo did not bring back the same weights")
+    if (after, back) == (answers, logs):
+        report.add("undo gave back the same weights, answers and probabilities")
+    elif steady:
+        raise GraftLabError("undo gave back the same weights, but not the same answers and probabilities")
+    else:
+        report.add("undo gave back the same weights; this device does not repeat itself, so outputs cannot be compared")
     return weights, rule
 
 
@@ -168,7 +175,8 @@ def _repair(source: Path, folder: Path, weights: Weights, rule: UnitRule, settin
     for loudness in LOUDNESS:
         damaged = damage(weights, rule, layer, ids, loudness, seed)
         now = score(damaged)
-        report.add(f"{DAMAGED} neurons in layer {layer} replaced by noise {loudness} times louder: {now} of {len(sample)}")
+        report.add(f"{DAMAGED} neurons in layer {layer} replaced by noise {loudness} times louder: "
+                   f"{now} of {len(sample)}")
         if now <= 0.7 * healthy:
             break
     else:

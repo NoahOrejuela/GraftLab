@@ -20,7 +20,7 @@ def main() -> int:
     demo.add_argument("folder", type=Path, help="a new folder for the model, the run and the export")
     demo.add_argument("--kind", choices=bench.KINDS, default="planted")
     demo.add_argument("--seed", type=int, default=0)
-    trial = commands.add_parser("trial", help="try a real model: load it, edit it, undo it, then damage and repair a copy")
+    trial = commands.add_parser("trial", help="try a real model, then damage and repair a copy")
     trial.add_argument("model", type=Path, help="a downloaded Hugging Face model folder")
     trial.add_argument("folder", type=Path, help="a new folder for the report, the damaged copy and the run")
     trial.add_argument("--device", default="auto", help="auto, cuda, mps or cpu")
