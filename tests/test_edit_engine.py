@@ -61,6 +61,26 @@ def random_op(rng, artifacts):
 
 
 class Formats(unittest.TestCase):
+    def test_difference_and_norm_match_the_plain_sums(self):
+        rng = random.Random(4)
+        for dtype in dtypes.FLOATS:
+            with self.subTest(dtype=dtype):
+                old = [rng.gauss(0, 3) for _ in range(400)] + [0.0, -0.0]
+                new = [rng.gauss(0, 3) if rng.random() < 0.2 else v for v in old[:-1]] + [0.0]   # -0 to 0 counts
+                a, b = dtypes.encode(dtype, old), dtypes.encode(dtype, new)
+                size, x, y = dtypes.SIZES[dtype], dtypes.decode(dtype, a), dtypes.decode(dtype, b)
+                count, distance = dtypes.difference(dtype, a, b)
+                self.assertEqual(count, sum(a[i:i + size] != b[i:i + size] for i in range(0, len(a), size)))
+                self.assertAlmostEqual(distance, math.dist(x, y), places=12)
+                self.assertAlmostEqual(dtypes.norm(dtype, a), math.hypot(*x), places=9)
+                self.assertEqual(dtypes.difference(dtype, a, a), (0, 0.0))
+
+    def test_columns_can_be_read_and_replaced(self):
+        data = dtypes.encode("BF16", range(12))   # three rows of four
+        changed = dtypes.set_columns("BF16", 4, data, {1: [50, 60, 70]})
+        self.assertEqual(list(dtypes.decode("BF16", changed)), [0, 50, 2, 3, 4, 60, 6, 7, 8, 70, 10, 11])
+        self.assertEqual(list(dtypes.column("BF16", 4, changed, 1)), [50, 60, 70])
+
     def test_every_16_bit_pattern_survives_a_round_trip(self):
         for dtype in ("BF16", "F16"):
             patterns = [struct.pack("<H", i) for i in range(65536)]

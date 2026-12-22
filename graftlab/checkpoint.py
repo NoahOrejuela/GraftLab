@@ -9,6 +9,7 @@ import json
 import mmap
 import os
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cached_property
 from math import prod
@@ -46,6 +47,10 @@ class Tensor:
         h.update(self.data)
         return h.hexdigest()
 
+    @cached_property
+    def norm(self) -> float:
+        return dtypes.norm(self.dtype, bytes(self.data))
+
     def values(self):
         return dtypes.decode(self.dtype, bytes(self.data))
 
@@ -71,11 +76,16 @@ class Weights(Mapping[str, Tensor]):
 
     @cached_property
     def state_hash(self) -> str:
-        return canonical.digest({name: t.digest for name, t in self.items()})
+        return self._combine(lambda t: t.digest)
 
     def rehash(self) -> str:
         """The state hash computed again from every byte."""
-        return canonical.digest({name: t.rehash() for name, t in self.items()})
+        return self._combine(Tensor.rehash)
+
+    def _combine(self, hashed) -> str:
+        """Hash on every core: hashing releases Python's lock, and a 9B model is 19 GB."""
+        with ThreadPoolExecutor() as pool:
+            return canonical.digest(dict(zip(self, pool.map(hashed, self.values()))))
 
     def replace(self, changed: Mapping[str, Tensor]) -> "Weights":
         unknown = set(changed) - set(self)

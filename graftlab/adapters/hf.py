@@ -4,6 +4,7 @@ The folder supplies config.json and the tokenizer; every weight comes from the c
 Nothing is downloaded and no code from a model folder is run.
 """
 
+import gc
 import re
 import warnings
 from array import array
@@ -23,12 +24,28 @@ DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F
           "U64": torch.uint64}
 
 
+def best_device() -> str:
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
+def describe(device: str) -> dict[str, str]:
+    found = {"torch": torch.__version__, "transformers": transformers.__version__, "device": device}
+    if device == "cuda" and torch.cuda.is_available():
+        gpu = torch.cuda.get_device_properties(0)
+        found |= {"gpu": gpu.name, "gpu memory": f"{gpu.total_memory / 2 ** 30:.1f} GiB"}
+    return found
+
+
 class Adapter:
     def __init__(self, weights, folder=None, settings=None):
         if folder is None or not (folder / "config.json").exists():
             raise GraftLabError("a transformers model needs a folder with config.json, weights and tokenizer")
         self.settings = settings
         self.device = torch.device(settings["device"])
+        if self.device.type not in ("cpu", best_device()):
+            raise GraftLabError(f"PyTorch {torch.__version__} finds no {self.device.type} device on this machine")
         torch.use_deterministic_algorithms(True, warn_only=True)
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(folder, local_files_only=True)
         self.model = _load(weights, folder).to(self.device).eval()
@@ -37,6 +54,12 @@ class Adapter:
         self.ends = sorted({e for e in (*ends, self.tokenizer.eos_token_id) if e is not None})
         if not self.ends:
             raise GraftLabError("the model names no end-of-text token")
+
+    def close(self):
+        self.model = None
+        gc.collect()
+        if self.device.type != "cpu":
+            getattr(torch, self.device.type).empty_cache()   # or PyTorch keeps it from the scorer's process
 
     def answers(self, prompts):
         out = [""] * len(prompts)
@@ -55,7 +78,7 @@ class Adapter:
         for prompt in prompts:   # one at a time: a real vocabulary has hundreds of thousands of entries
             with torch.inference_mode():
                 logits = self.model(input_ids=self._encode(prompt), use_cache=False).logits[0, -1]
-                yield array("d", torch.log_softmax(logits.double(), -1).cpu().numpy().tobytes())
+                yield array("d", torch.log_softmax(logits.cpu().double(), -1).numpy().tobytes())
 
     def unit_sums(self, rule, prompts, groups):
         """A unit's activation is the mean size, over the prompt's tokens, of what it feeds into its output matrix."""
@@ -66,7 +89,7 @@ class Adapter:
 
         def watch(layer):
             def hook(_module, inputs):
-                size = inputs[0].abs().double().mean(dim=tuple(range(inputs[0].dim() - 1)))
+                size = inputs[0].abs().to(self._wide()).mean(dim=tuple(range(inputs[0].dim() - 1)))
                 seen[layer] = size.view(-1, rule.block).mean(dim=1)
             return hook
 
@@ -74,21 +97,20 @@ class Adapter:
         for g, places in enumerate(groups):
             for p in places:
                 member[g, p] += 1
-        member = member.to(self.device)
         hooks = [m.register_forward_pre_hook(watch(layer)) for layer, m in modules.items()]
         total = None
         try:
             with torch.inference_mode():
                 for p, prompt in enumerate(prompts):
                     self.model(input_ids=self._encode(prompt), use_cache=False)
-                    row = torch.cat([seen[layer] for layer in modules])
-                    total = torch.zeros(len(groups), len(row), dtype=torch.float64, device=self.device) \
+                    row = torch.cat([seen[layer] for layer in modules]).cpu().double()
+                    total = torch.zeros(len(groups), len(row), dtype=torch.float64) \
                         if total is None else total
                     total += member[:, p, None] * row
         finally:
             for hook in hooks:
                 hook.remove()
-        return self._units(modules, rule), [array("d", row.numpy().tobytes()) for row in total.cpu()]
+        return self._units(modules, rule), [array("d", row.numpy().tobytes()) for row in total]
 
     def unit_effects(self, rule, items, weights):
         """First-order estimate: activation times the loss's slope on it, added up over the item's tokens."""
@@ -104,7 +126,7 @@ class Adapter:
                 return (x,)
             return hook
 
-        weights = torch.tensor(weights, dtype=torch.float64, device=self.device)
+        weights = torch.tensor(weights, dtype=torch.float64)
         self.model.requires_grad_(False)
         hooks = [m.register_forward_pre_hook(watch(layer)) for layer, m in modules.items()]
         total = None
@@ -119,15 +141,21 @@ class Adapter:
                     logits = self.model(input_ids=tokens, use_cache=False).logits[0, prompt.shape[1] - 1:-1]
                     torch.nn.functional.cross_entropy(logits.float(), tokens[0, prompt.shape[1]:],
                                                       reduction="sum").backward()
-                    row = torch.cat([(x.detach().double() * x.grad.double()).flatten(0, -2).sum(0).view(-1, rule.block).sum(1)
-                                     for x in (seen[layer] for layer in modules)])
-                    total = torch.zeros(len(weights), len(row), dtype=torch.float64, device=self.device) \
+                    wide = self._wide()
+                    row = torch.cat([(x.detach().to(wide) * x.grad.to(wide)).flatten(0, -2).sum(0)
+                                     .view(-1, rule.block).sum(1) for x in (seen[layer] for layer in modules)])
+                    row = row.cpu().double()
+                    total = torch.zeros(len(weights), len(row), dtype=torch.float64) \
                         if total is None else total
                     total += weights[:, i, None] * row
         finally:
             for hook in hooks:
                 hook.remove()
-        return self._units(modules, rule), [array("d", row.numpy().tobytes()) for row in total.cpu()]
+        return self._units(modules, rule), [array("d", row.numpy().tobytes()) for row in total]
+
+    def _wide(self):
+        """Apple GPUs have no 64-bit floats."""
+        return torch.float32 if self.device.type == "mps" else torch.float64
 
     @staticmethod
     def _units(modules, rule):

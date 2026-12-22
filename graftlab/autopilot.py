@@ -85,15 +85,17 @@ def _rank(run: Run, settings: dict) -> dict:
         ops = _mask(off, settings["unit_kind"])
         weights = edits.build(run.base, ops, run.units, run.artifacts) if ops else run.base
         model = adapters.get(run.cfg["eval"]["adapter"], weights, checkpoint.folder_of(run.base_path), run.cfg["eval"])
-        if settings["method"] == "effect":
-            return rank_by_effect(lambda items, rows: model.unit_effects(rule, items, rows), run.dev_items(),
-                                  [run.dev_items(pool) for pool in protected], *options)
+        try:
+            if settings["method"] == "effect":
+                return rank_by_effect(lambda items, rows: model.unit_effects(rule, items, rows), run.dev_items(),
+                                      [run.dev_items(pool) for pool in protected], *options)
+            return rank_units(lambda rows, groups: model.unit_sums(rule, rows, groups), prompts("dev"),
+                              prompts("kl.dev"), [prompts(pool) for pool in protected], *options)
+        finally:
+            model.close()
 
-        def prompts(pool):
-            return [item["prompt"] for item in run.dev_items(pool)]
-
-        return rank_units(lambda rows, groups: model.unit_sums(rule, rows, groups), prompts("dev"), prompts("kl.dev"),
-                          [prompts(pool) for pool in protected], *options)
+    def prompts(pool: str) -> list[str]:
+        return [item["prompt"] for item in run.dev_items(pool)]
 
     body = rank([])
     if settings["rerank_rounds"] and not _unclear(body, settings):
