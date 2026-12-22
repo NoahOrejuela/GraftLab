@@ -4,8 +4,9 @@ A small model neurosurgery suite. GraftLab finds units in a small open model tha
 keeps an edit only when held-out evidence says it helped and nothing protected got worse.
 
 **Status: early.** The core works on stub and toy models, and the transformers adapter works on tiny random Qwen3.5
-models. One trained model, Qwen3.5-0.8B, has been through small trial runs with planted damage. No benchmark has been
-run, and every threshold in `task.example.toml` is a starting point from a simulation.
+models. One trained model, Qwen3.5-0.8B, has been through small trial runs with planted damage: GraftLab finds some of
+the damaged neurons by itself, but does not yet repair such a model reliably. No benchmark has been run, and every
+threshold in `task.example.toml` is a starting point from a simulation.
 
 ## Try it
 
@@ -31,7 +32,8 @@ folder; it downloads nothing and runs no code from it. Without them, its tests a
 | `splits.py`, `scorer.py` | Item pools with no overlap; scoring in a separate process that returns totals only |
 | `harness.py` | One run: what a driver may do, in what order, within which budgets |
 | `export.py` | Write the model out as GraftLab-verified or In-Dev |
-| `localize.py`, `autopilot.py` | Rank units and run the loop with no driver model |
+| `localize.py` | Rank units by the estimated effect of switching them off (needs gradients) or by how they respond |
+| `autopilot.py` | Run the loop with no driver model |
 | `bench.py`, `adapters/` | Toy models with planted faults, and how to run a model |
 
 ## What it guarantees, and what it does not
@@ -44,5 +46,7 @@ folder; it downloads nothing and runs no code from it. Without them, its tests a
   Without it the scorer is still a separate process, but anyone on the account can read the items. Records say which.
 - **The ledger shows tampering, it does not prevent it.** Changed or removed records are detected. Someone who can write
   the file could still rebuild it whole, so keep the head hash elsewhere if that matters.
+- **A ranking is a guess.** It estimates what switching a unit off would do and can miss a fault or name a healthy
+  unit. Only the scores decide whether an edit is kept.
 - **A driver model is not fenced off yet.** `harness.py` enforces the rules on whoever calls it, but code running in the
   same process could go around them. That needs the tool server, which is not built.
