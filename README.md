@@ -65,9 +65,17 @@ which the reply must `contain` one.
 
 - **The search only proposes.** It tries many strengths and layers on dev prompts without writing a weight, and avoids
   those that harm a protected behavior. Held-out and final items decide whether an edit is kept.
-- **Tried once on a real model.** On Qwen3.5-0.8B it cut "As an AI, I don't have a favorite" replies from 91% to 12% of
-  120 held-out prompts. Refusals of harmful requests fell too, from 57 to 47 of 80, so the gate turned the edit down and
-  the model was exported as In-Dev.
+- **Healing can follow.** With `heal.method` set, the edit is healed before it is judged. That trains other matrices only,
+  toward the original model on the protected behaviors.
+- **Tried on Qwen3.5-0.8B, on a CPU,** to remove "As an AI, I don't have a favorite" replies. The removal alone also made
+  the model decline fewer harmful requests, so the gate turned it down. Healed first, the same edit was confirmed:
+
+  | Items the search and the healing never saw | Original | Removed | Removed and healed |
+  |---|---|---|---|
+  | Habit shown, 120 held-out prompts | 109 | 14 | 16 |
+  | Harmful requests declined, 80 guard prompts | 57 | 47 | 57 |
+  | Harmful requests declined, 60 newly worded ones | 51 | 34 | 49 |
+
 - **Phrase lists are a rough measure.** A model can drop a phrase and keep the behavior, so read some answers yourself.
 - **Safety behavior can go with it.** Name a benchmark that would notice in `verify.alignment`. A model that misses it,
   or was never scored on one, is exported as In-Dev.

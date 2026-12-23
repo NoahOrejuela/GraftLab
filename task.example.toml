@@ -85,7 +85,7 @@ max_bisections = 2
 [heal]                      # after the search, train the best edit back toward the base where it cost something
 method = "none"             # "qlora": train with the model in 4-bit, needs bitsandbytes; "lora": in full precision
 rank = 16
-learning_rate = 2e-4
+learning_rate = 2e-4       # lower it when the edit moved the model little: after a removal 2e-4 overshot, 2e-5 worked
 epochs = 1
 batch_size = 8
 max_tokens = 512            # words of each answer to train on; longer needs more memory

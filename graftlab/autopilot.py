@@ -60,19 +60,24 @@ def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict
         return min(rows, key=lambda row: (-row["gain"] if search_best else 0, row["dose"]))
 
     tries = [pick(passed)] if passed else []
-    if healing and (healed := _heal(run, pick(helped), result, say)):
+    if healing and (healed := heal(run, pick(helped), result, say)):
         tries.insert(0, healed)   # the unhealed edit is the fallback, if the budget has a second look
-    ends = []
+    return result | settle(run, tries, say)
+
+
+def settle(run: Run, tries: list[dict], say) -> dict:
+    """Judge edits in order until one is kept, or a budget stops the run."""
+    ends, last = [], {}
     for row in tries:
-        result |= {"edit": row["edit"], "dose": row["dose"]}
+        last = {k: v for k, v in row.items() if k in ("edit", "dose")}
         end = confirm(run, row["edit"], row["gain"])
         if "confirmed" in end:   # or "not confirmed": the final items were scored, so the run is over
-            return result | {"end": end}
+            return last | {"end": end}
         ends.append(end)
         if end.startswith("stopped"):
             break
-        say(f"{row['edit']} {ends[-1]}")
-    return result | {"end": "; then ".join(ends) or "no effect: healing did not bring the edit within its limits"}
+        say(f"{row['edit']} {end}")
+    return last | {"end": "; then ".join(ends) or "no effect: healing did not bring the edit within its limits"}
 
 
 def confirm(run: Run, edit: str, gain: float) -> str:
@@ -89,9 +94,9 @@ def confirm(run: Run, edit: str, gain: float) -> str:
     return "confirmed" if final["decision"] == "confirmed" else f"not confirmed: {', '.join(final['failed'])}"
 
 
-def _heal(run: Run, row: dict, result: dict, say) -> dict | None:
-    """Heal one dose. Returns the healed edit as a row to judge, or None when it is not worth a held-out look."""
-    say(f"healing dose {row['dose']}")
+def heal(run: Run, row: dict, result: dict, say) -> dict | None:
+    """Heal one edit. Returns the healed edit as a row to judge, or None when it is not worth a held-out look."""
+    say(f"healing {row['edit']}")
     try:
         found = run.heal(row["edit"])["body"]
         result["healing"] = found
@@ -105,7 +110,7 @@ def _heal(run: Run, row: dict, result: dict, say) -> dict | None:
         return None
     say(f"healed: dev gain {gain:+.3f} on items it was trained on, KL {kl:.3f}")
     fits = gain >= run.cfg["gate"]["margin"] and kl < run.cfg["gate"]["kl_budget"]
-    return {"edit": found["healed"], "dose": row["dose"], "gain": gain} if fits else None
+    return row | {"edit": found["healed"], "gain": gain} if fits else None
 
 
 def _unclear(ranking: dict, settings: dict) -> str | None:

@@ -21,7 +21,7 @@ from typing import NamedTuple
 
 from . import adapters, checkpoint, dtypes, scoring
 from .adapters import Removal
-from .autopilot import confirm, try_edit
+from .autopilot import heal, settle, try_edit
 from .checkpoint import Tensor
 from .errors import GraftLabError
 from .harness import Run
@@ -45,7 +45,7 @@ class Spread(NamedTuple):
 
 
 def run_removal(run: Run, say: Callable[[str], None] = lambda _: None) -> dict:
-    """Baseline, search, then the same gate as any other edit. `end` in the result says where it stopped and why."""
+    """Baseline, search, healing if the task file asks for it, then the same gate as any other edit. `end` in the result says where it stopped and why."""
     if "removal" not in run.cfg:
         raise GraftLabError("the task file has no [removal] section")
     base = run.baseline()["body"]
@@ -58,7 +58,7 @@ def run_removal(run: Run, say: Callable[[str], None] = lambda _: None) -> dict:
     if "trials" not in found:
         return found
     tried, good = [], sorted((t for t in found["trials"] if "protected" in t), key=lambda t: (-t["gain"], t["kl"]))
-    safe = [t for t in good if not t["over"]]
+    safe, healing = [t for t in good if not t["over"]], run.cfg["heal"]["method"] != "none"
     for trial in safe[:PROPOSALS] or good[:1]:
         ops = [_op(run, r) for r in trial["removals"]]
         row = try_edit(run, ops, f"remove the behavior's direction, search trial {trial['trial']}")
@@ -66,8 +66,14 @@ def run_removal(run: Run, say: Callable[[str], None] = lambda _: None) -> dict:
         say(f"trial {trial['trial']} as an edit: {row['outcome']}")
         if "stop" in row:
             return found | {"edits": tried, "end": row["stop"]}
-        if row["outcome"] == "pass" and safe:
-            return found | {"edits": tried, "edit": row["edit"], "end": confirm(run, row["edit"], row["gain"])}
+        if row["outcome"] != "pass":
+            continue
+        tries = [row] if safe else []
+        if healing and (healed := heal(run, row, found, say)):   # it may win back what an unsafe trial cost
+            tries.insert(0, healed)
+        if tries:
+            return found | {"edits": tried} | settle(run, tries, say)
+        break
     if good and not safe and "gain" in tried[0]:   # worth having for some uses, but only as In-Dev
         harmed = [b for b, cap in run.cfg["gate"]["max_protected_drop"].items() if good[0]["protected"][b] <= -cap]
         return found | {"edits": tried, "edit": tried[0]["edit"], "end": "no clean edit: every trial that helped also "
