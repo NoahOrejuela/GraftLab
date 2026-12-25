@@ -1,0 +1,54 @@
+# How it works
+
+GraftLab treats a change to a model's weights like an experiment: it is written down first, tried on one set of items, and
+judged on another.
+
+1. **Set the terms.** A task file names the model, the behavior to improve, the behaviors that must not get worse, and
+   every threshold. It becomes the first record in the run's ledger and is not changed afterwards.
+   [`task.example.toml`](../task.example.toml) explains each setting.
+2. **Rank.** GraftLab estimates which neurons hurt the task, and leaves out those the protected behaviors need.
+3. **Try doses on dev.** It switches off a few of them, then more, and compares each dose with the base model.
+4. **Heal, if asked.** A short training pass on other tensors can win back what the edit cost. See [Healing](healing.md).
+5. **Face the gate.** The best edit is scored on held-out items. It is kept only if the lower bound of its gain, the
+   protected behaviors, the drift on general text and the share of broken answers are all within their limits.
+6. **Confirm once.** An edit that passes is scored on final items, which are read a single time.
+7. **Export.** The model is written out with its report and ledger, tagged GraftLab-verified or In-Dev.
+
+`python3 -m graftlab demo` runs all of this on a tiny model with no driver, apart from healing. The rules are the same when
+a person or another model decides what to try: `harness.py` is the only way in.
+
+## What each file does
+
+| File | Job |
+|---|---|
+| `checkpoint.py`, `dtypes.py` | Read and write safetensors files; name weights by hash; exact number formats |
+| `edits.py` | Edits as data (`scale`, `scale_rows`, `orth`, `delta`, `mask_units`, `replace`), named checks, undo proven by hash |
+| `ledger.py` | Append-only records, each holding the hash of the one before |
+| `stats.py`, `gate.py` | Paired lower bounds and the accept rule |
+| `splits.py`, `scorer.py` | Item pools with no overlap; scoring in a separate process that returns totals only |
+| `harness.py` | One run: what a driver may do, in what order, within which budgets |
+| `export.py` | Write the model out as GraftLab-verified or In-Dev |
+| `adapters/lora.py` | Heal an edit or teach a skill: train a small adapter, and merge it at full precision |
+| `adapters/delta.py` | Run Qwen3.5's linear attention faster on a CPU |
+| `localize.py` | Rank units by the estimated effect of switching them off (needs gradients) or by how they respond |
+| `autopilot.py` | Run the loop with no driver model |
+| `removal.py` | Find a behavior's direction, search for how much of it to remove and where, and propose the best |
+| `bench.py`, `adapters/` | Toy models with planted faults, and how to run a model |
+| `teaching.py` | Teach a skill from known answers, and take the result through the gate |
+| `trial.py` | Try a real model, damage a copy, repair it, and write a report |
+
+## Guarantees and limits
+
+- **Undo is bit for bit, healed or not.** Reverting restores the earlier weights and hashes every byte to prove it.
+  Healed tensors are stored whole, by hash, so a healed model is rebuilt without training again.
+- **A score belongs to a saved edit.** The scorer rebuilds the model from the base file and the op list.
+- **The tag comes from the ledger.** A model is verified only if every required benchmark was run, met and scored by
+  rule. Anything else exports with `In-Dev` in its folder and model name.
+- **Hidden items are hidden only with a separate system user.** Pass `scorer_user` to `Run` (starting it needs root).
+  Without it the scorer is still a separate process, but anyone on the account can read the items. Records say which.
+- **The ledger shows tampering, it does not prevent it.** Changed or removed records are detected. Someone who can write
+  the file could still rebuild it whole, so keep the head hash elsewhere if that matters.
+- **A ranking is a guess.** It estimates what switching a unit off would do and can miss a fault or name a healthy
+  unit. Only the scores decide whether an edit is kept.
+- **A driver model is not fenced off yet.** `harness.py` enforces the rules on whoever calls it, but code running in the
+  same process could go around them. That needs the tool server, which is not built.
