@@ -1,4 +1,4 @@
-"""Command line: python3 -m graftlab demo | remove | trial | verify"""
+"""Command line: python3 -m graftlab demo | remove | teach | trial | verify"""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ from .export import export
 from .harness import Run
 from .ledger import Ledger
 from .removal import run_removal
+from .teaching import run_teaching
 from .trial import run_trial
 
 
@@ -28,6 +29,12 @@ def main() -> int:
     remove.add_argument("items", type=Path, help="a folder with task.jsonl, contrast.jsonl, kl.jsonl and one file per "
                                                  "protected behavior")
     remove.add_argument("folder", type=Path, help="a new folder for the run and the export")
+    teach = commands.add_parser("teach", help="train a model on answers you know are right, and keep the rest as it was")
+    teach.add_argument("task", type=Path, help="a task file with a [teach] section")
+    teach.add_argument("model", type=Path, help="a model folder")
+    teach.add_argument("items", type=Path, help="a folder with task.jsonl, lessons.jsonl, kl.jsonl and one file per "
+                                                "protected behavior")
+    teach.add_argument("folder", type=Path, help="a folder for the run and the export; an unfinished run in it goes on")
     trial = commands.add_parser("trial", help="try a real model, then damage and repair a copy")
     trial.add_argument("model", type=Path, help="a downloaded Hugging Face model folder")
     trial.add_argument("folder", type=Path, help="a new folder for the report, the damaged copy and the run")
@@ -47,11 +54,15 @@ def main() -> int:
             ledger = Ledger(path)
             print(f"{ledger.verify(args.head)} records intact. Head: {ledger.head()}")
             return 0
-        if args.command == "remove":
-            sources = {file.stem: [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines() if line]
-                       for file in sorted(args.items.glob("*.jsonl"))}
-            run = Run.create(args.folder / "run", config.load(args.task), args.model, sources)
-            result = run_removal(run, lambda line: print(line, flush=True))
+        if args.command in ("remove", "teach"):
+            if args.command == "teach" and (args.folder / "run" / "ledger.sqlite").exists():
+                run = Run(args.folder / "run")
+            else:
+                sources = {file.stem: [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines() if line]
+                           for file in sorted(args.items.glob("*.jsonl"))}
+                run = Run.create(args.folder / "run", config.load(args.task), args.model, sources)
+            action = run_removal if args.command == "remove" else run_teaching
+            result = action(run, lambda line: print(line, flush=True))
             print(result["end"])
             if "edit" in result:   # also when it was turned down: the tag then says so
                 print(f"exported to {export(run, args.folder / 'models', result['edit'])}")

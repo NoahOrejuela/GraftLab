@@ -5,6 +5,7 @@ number the caller supplies: scores come from the scorer, thresholds from the tas
 """
 
 import math
+from collections.abc import Callable
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -127,7 +128,7 @@ class Run:
         self._need_open()
         self._need("baseline", self.ledger.find("baseline"), "Score the base model first.")
         if any(isinstance(op, dict) and op.get("op") == "replace" for op in ops):
-            raise Refused("replace", "Whole tensors may only come from healing.", "Call heal on an edit.")
+            raise Refused("replace", "Whole tensors may only come from healing or teaching.", "Call heal or teach.")
         report = self.check_edit(ops)
         name = edits.edit_id(ops)
         if found := self.ledger.find("edit", edit=name):
@@ -144,6 +145,8 @@ class Run:
         healing cannot switch a masked unit back on.
         """
         settings, edit = self.cfg["heal"], self._sound(edit_id)
+        if self.ledger.find("teach", taught=edit_id):
+            raise Refused("heal", "A taught model already copied the base while it learned.")
         if settings["method"] == "none":
             raise Refused("heal", "This task has heal.method set to none.")
         if self.ledger.find("heal", healed=edit_id):
@@ -156,9 +159,7 @@ class Run:
         self._afford(config.heal_cost(self.cfg))
         ops, shielded = edit["body"]["ops"], self.cfg["scope"]["protected_tensors"]
         edited = edits.build(self.base, ops, self.units, self.artifacts)
-        names = [name for name, t in edited.items()
-                 if any(fnmatchcase(name, p) for p in settings["targets"]) and len(t.shape) == 2
-                 and not any(fnmatchcase(name, p) for p in shielded) and t.digest == self.base[name].digest]
+        names = [name for name in self._trainable(settings["targets"]) if edited[name].digest == self.base[name].digest]
         if not names:
             raise Refused("heal", "heal.targets matches no tensor that healing may train.")
         healer = adapters.healer(self.cfg["eval"]["adapter"])
@@ -177,6 +178,65 @@ class Run:
         if healed:
             self.ledger.append("edit", {"ops": ops, "rationale": f"{edit_id}, healed", "check": check}, edit=healed,
                                parents=["R1", record["id"]], base=self.base.state_hash)
+        return record
+
+    def teach(self, say: Callable[[str], None] = lambda _: None) -> dict:
+        """Train the base model on the lessons, and copy the base on everything else it should keep doing.
+
+        The taught model is a new edit made of whole tensors, and has to pass the same gate. Lessons share no prompt
+        with any scored item. It may touch what `teach.targets` names, never a protected tensor.
+        """
+        if "teach" not in self.cfg:
+            raise Refused("teach", "This task has no [teach] section.")
+        if found := self.ledger.find("teach"):
+            return found[0]
+        self._need_open()
+        self._need("baseline", self.ledger.find("baseline"), "Score the base model first.")
+        self._need_edits()
+        self._afford(config.teach_cost(self.cfg))
+        settings, shielded = self.cfg["teach"], self.cfg["scope"]["protected_tensors"]
+        names = self._trainable(settings["targets"])
+        if not names:
+            raise Refused("teach", "teach.targets matches no tensor that teaching may train.")
+        teacher, saved = adapters.healer(self.cfg["eval"]["adapter"]), self.folder / "teach.state"
+        tensors, report = teacher.teach(
+            self.base, checkpoint.folder_of(self.base_path), self.cfg["eval"], settings, names, self.cfg["pools"]["seed"],
+            self.dev_items("lessons"), [item for pool in self._behavior_pools("dev") for item in self.dev_items(pool)],
+            self.dev_items("kl.dev"), saved, say)
+        taught = check = None
+        if tensors:
+            ops = [{"op": "replace", "tensor": name, "before": "sha256:" + self.base[name].digest,
+                    "value": self.artifacts.add(t)} for name, t in tensors.items()]
+            taught, check = edits.edit_id(ops), edits.check(self.base, ops, self.units, self.artifacts, shielded)[0]
+        record = self.ledger.append("teach", report | {"trained_on": ["lessons", *self._behavior_pools("dev"), "kl.dev"],
+                                                       "taught": taught}, parents=["R1", "R2"],
+                                    base=self.base.state_hash, env=teacher.libraries())
+        if taught:
+            self.ledger.append("edit", {"ops": ops, "rationale": "taught from lessons", "check": check}, edit=taught,
+                               parents=["R1", record["id"]], base=self.base.state_hash)
+        saved.unlink(missing_ok=True)
+        return record
+
+    def weaken(self, edit_id: str, strength: float) -> dict:
+        """A new edit that goes only this share of the way from the base to a taught model. Trains nothing."""
+        edit = self._sound(edit_id)
+        if not self.ledger.find("teach", taught=edit_id):
+            raise Refused("weaken", f"{edit_id} is not a taught model.")
+        if isinstance(strength, bool) or not isinstance(strength, (int, float)) or not 0 < strength < 1:
+            raise Refused("weaken", "The strength must be between 0 and 1.")
+        if found := self.ledger.find("weaken", edit=edit_id, strength=strength):
+            return found[0]
+        self._need_open()
+        self._need_edits()
+        teacher = adapters.healer(self.cfg["eval"]["adapter"])
+        ops = [op | {"value": self.artifacts.add(teacher.blend(self.base[op["tensor"]], self.artifacts.get(op["value"]),
+                                                               strength))} for op in edit["body"]["ops"]]
+        weaker = edits.edit_id(ops)
+        check = edits.check(self.base, ops, self.units, self.artifacts, self.cfg["scope"]["protected_tensors"])[0]
+        record = self.ledger.append("weaken", {"strength": strength, "weaker": weaker}, edit=edit_id,
+                                    parents=[edit["id"]], base=self.base.state_hash)
+        self.ledger.append("edit", {"ops": ops, "rationale": f"{edit_id} at strength {strength}", "check": check},
+                           edit=weaker, parents=["R1", record["id"]], base=self.base.state_hash)
         return record
 
     def predict(self, edit_id: str, gain: float, side_effects: str) -> dict:
@@ -277,6 +337,11 @@ class Run:
         return self._verdict(edit, verdict, "final", "confirm", [record["id"], guard["id"]])
 
     # Shared parts
+
+    def _trainable(self, patterns) -> list[str]:
+        shielded = self.cfg["scope"]["protected_tensors"]
+        return [name for name, t in self.base.items() if len(t.shape) == 2
+                and any(fnmatchcase(name, p) for p in patterns) and not any(fnmatchcase(name, p) for p in shielded)]
 
     def _score(self, ops, pools, kl, edit=None) -> dict:
         answer = self._scorer.score(

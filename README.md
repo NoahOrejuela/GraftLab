@@ -79,7 +79,7 @@ Qwen3.5-0.8B went from 338 to 588 right answers on 600 arithmetic problems. The 
 was in the lessons.
 
 - **Most of the gain is training.** Switching off two neurons added 30 right answers. Teaching on 31,813 sums added the
-  other 220. The teaching step is in review in [#9](https://github.com/NoahOrejuela/GraftLab/pull/9).
+  other 220. [Teach a skill](docs/teaching.md) has the detail.
 - **It is narrow.** This is one run on one model, for sums of up to five digits and products of up to two by three digits.
 - **The edited model is In-Dev.** No alignment benchmark was chosen for it.
 
@@ -112,6 +112,7 @@ flowchart LR
 | `python3 -m graftlab demo FOLDER` | Plants a fault in a tiny model, then finds and repairs it. |
 | `python3 -m graftlab trial MODEL FOLDER` | Checks that a real model runs on your machine, then damages and repairs a copy. |
 | `python3 -m graftlab remove TASK MODEL ITEMS FOLDER` | Finds and removes the direction behind a behavior. |
+| `python3 -m graftlab teach TASK MODEL ITEMS FOLDER` | Trains a model on answers you know are right, and keeps the rest as it was. |
 | `python3 -m graftlab verify RUN` | Checks a run's ledger for changed or missing records. |
 
 ## Documentation
@@ -122,6 +123,7 @@ flowchart LR
 | [Run a real model](docs/real-models.md) | Installing, memory, disk space, what is untested |
 | [Remove a behavior's direction](docs/direction-removal.md) | Writing the prompts, a worked result, safety |
 | [Healing an edit](docs/healing.md) | LoRA and QLoRA, a worked result |
+| [Teach a skill](docs/teaching.md) | Writing the lessons, a worked result, limits |
 | [`task.example.toml`](task.example.toml) | Every setting, explained in place |
 
 ## Contributing

@@ -22,6 +22,8 @@ try:
 except ImportError as error:
     raise GraftLabError("this adapter needs PyTorch and transformers: pip install torch transformers") from error
 
+from . import delta
+
 DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F64": torch.float64, "BOOL": torch.bool,
           "I16": torch.int16, "I32": torch.int32, "I64": torch.int64, "U16": torch.uint16, "U32": torch.uint32,
           "U64": torch.uint64}
@@ -50,6 +52,8 @@ class Adapter:
         if self.device.type not in ("cpu", best_device()):
             raise GraftLabError(f"PyTorch {torch.__version__} finds no {self.device.type} device on this machine")
         torch.use_deterministic_algorithms(True, warn_only=True)
+        if self.device.type == "cpu":
+            delta.install()
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(folder, local_files_only=True)
         self.model = self._place(_load(weights, folder)).eval()
         ends = self.model.generation_config.eos_token_id
@@ -247,7 +251,7 @@ class Adapter:
         return found
 
     def _place(self, model):
-        return model.to(self.device)
+        return (model.float() if self.settings.get("wide") else model).to(self.device)
 
     def _encode(self, prompt):
         if self.tokenizer.chat_template:

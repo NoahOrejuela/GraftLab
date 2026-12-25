@@ -28,11 +28,13 @@ a person or another model decides what to try: `harness.py` is the only way in.
 | `splits.py`, `scorer.py` | Item pools with no overlap; scoring in a separate process that returns totals only |
 | `harness.py` | One run: what a driver may do, in what order, within which budgets |
 | `export.py` | Write the model out as GraftLab-verified or In-Dev |
-| `adapters/lora.py` | Heal an edit: train a small adapter, in 4-bit if wanted, and merge it at full precision |
+| `adapters/lora.py` | Heal an edit or teach a skill: train a small adapter, and merge it at full precision |
+| `adapters/delta.py` | Run Qwen3.5's linear attention faster on a CPU |
 | `localize.py` | Rank units by the estimated effect of switching them off (needs gradients) or by how they respond |
 | `autopilot.py` | Run the loop with no driver model |
 | `removal.py` | Find a behavior's direction, search for how much of it to remove and where, and propose the best |
 | `bench.py`, `adapters/` | Toy models with planted faults, and how to run a model |
+| `teaching.py` | Teach a skill from known answers, and take the result through the gate |
 | `trial.py` | Try a real model, damage a copy, repair it, and write a report |
 
 ## Guarantees and limits

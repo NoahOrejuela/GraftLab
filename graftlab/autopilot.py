@@ -83,7 +83,8 @@ def settle(run: Run, tries: list[dict], say) -> dict:
 def confirm(run: Run, edit: str, gain: float) -> str:
     """Take an edit that looked good on dev through the gate, and say how it ended."""
     try:
-        run.predict(edit, gain, "none expected on protected behaviors")
+        if not run.ledger.find("eval", edit=edit, pool="held_out"):   # there when a stopped run goes on
+            run.predict(edit, gain, "none expected on protected behaviors")
         records = [run.run_eval(edit, "held_out")["id"], run.guard_report(edit, "full")["id"]]
     except Refused as refusal:
         return f"stopped: {refusal}"

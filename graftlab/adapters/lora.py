@@ -1,4 +1,5 @@
-"""Heal an edited model with a small trained adapter, then merge it into the full-precision weights.
+"""Heal an edited model with a small trained adapter, or teach a model new answers, then merge what was trained into the
+full-precision weights.
 
 With 4-bit loading this is QLoRA (Dettmers et al., 2023), and needs bitsandbytes. Training copies a teacher word by
 word: the base model on protected behaviors and general text, and on the task whichever model answered correctly, the
@@ -7,12 +8,15 @@ cost, and never trains on a bare answer that skips the reasoning.
 
 The base model teaches in full precision even when the training is in 4-bit. The other way round was tried on
 Qwen3.5-0.8B with two seeds, and left the merged model a little further from the base both times.
+
+Teaching is the part that does train on bare answers: known right ones, whether or not the model could give them. On the
+side it copies the untouched model on protected behaviors and general text, so that the rest of it stays where it was.
 """
 
 import gc
 import random
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import numpy
@@ -25,6 +29,8 @@ from ..scoring import is_right
 from . import hf
 
 KEPT = 64        # teacher's likeliest tokens stored per position; the rest are held as one lump
+AT_ONCE = 16     # lessons held in memory together while teaching; a batch is made of several such parts
+SAVE_EVERY = 100   # teaching steps between saves, so a stopped run can go on
 HELD_BACK = 10   # one item in this many is never trained on, and shows whether healing helped
 
 
@@ -33,7 +39,7 @@ class Trainee(hf.Adapter):
 
     def __init__(self, weights: Weights, folder: Path, settings: dict, four_bit: bool):
         self.four_bit = four_bit
-        super().__init__(weights, folder, settings)
+        super().__init__(weights, folder, settings | {"wide": settings.get("wide", False) and not four_bit})
         self.model.requires_grad_(False)
 
     def _place(self, model):
@@ -62,6 +68,30 @@ class Trainee(hf.Adapter):
         mine = self._logs(lesson).gather(-1, lesson["places"].to(self.device))
         rest, my_rest = ((1 - logs.exp().sum(-1)).clamp(min=1e-6) for logs in (taught, mine))
         return ((taught.exp() * (taught - mine)).sum(-1) + rest * (rest.log() - my_rest.log())).mean()
+
+    def spell(self, item: dict) -> tuple[list[int], int]:
+        """The tokens of a prompt, its answer and the end, and where the answer starts."""
+        prompt = self._encode(item["prompt"])[0].tolist()
+        answer = self.tokenizer(item["answer"], add_special_tokens=False).input_ids
+        if not answer:
+            raise GraftLabError("the tokenizer turned an answer into nothing")
+        return prompt + answer + [self.tokenizer.eos_token_id], len(prompt)
+
+    def lesson_loss(self, rows: list[tuple[list[int], int]]) -> tuple[torch.Tensor, int]:
+        """The rows' mean loss on their answers, added up, and how many rows the model would answer exactly right.
+
+        Rows are filled up at the end only. The model reads left to right, so nothing that counts sees the filling.
+        """
+        longest = max(len(tokens) for tokens, _ in rows)
+        filled = torch.tensor([tokens + [self.ends[0]] * (longest - len(tokens)) for tokens, _ in rows], device=self.device)
+        places = [(r, t) for r, (tokens, start) in enumerate(rows) for t in range(start, len(tokens))]
+        row, at = torch.tensor(places, device=self.device).T
+        states = self.model.model(input_ids=filled[:, :-1], use_cache=False).last_hidden_state[row, at - 1]
+        logits, want = self.model.get_output_embeddings()(states).float(), filled[row, at]
+        share = 1 / torch.bincount(row, minlength=len(rows))[row]
+        loss = (functional.cross_entropy(logits, want, reduction="none") * share).sum()
+        wrong = row[logits.argmax(-1) != want].unique().numel()
+        return loss, len(rows) - wrong
 
     def _logs(self, lesson):
         tokens = lesson["tokens"].to(self.device)
@@ -141,9 +171,99 @@ def heal(base: Weights, edited: Weights, folder: Path, settings: dict, options: 
                      "steps": steps, "matrices": len(names), "generations": generations}
 
 
+def teach(base: Weights, folder: Path, settings: dict, options: dict, names: Sequence[str], seed: int,
+          lessons: Sequence[dict], protected: Sequence[dict], general: Sequence[dict], saved: Path | None = None,
+          say: Callable[[str], None] = lambda _: None) -> tuple[dict[str, Tensor], dict]:
+    """Train on the lessons' own answers. Returns the changed tensors (none if it did not help) and a report.
+
+    `saved` is a file for progress. A call with the same arguments picks up from it.
+    """
+    model, rng = Trainee(base, folder, settings, four_bit=False), random.Random(seed)
+    try:
+        if model.device.type == "cpu":   # few CPUs multiply 16-bit floats quickly, and the result is rounded only once
+            model.model.float()
+        copied = []
+        for items, most in ((protected, None), (general, options["max_tokens"])):
+            texts = model.continuations([item["prompt"] for item in items], most)
+            copied += [model.teach(item, text[:options["max_tokens"]]) for item, text in zip(items, texts) if text]
+        rng.shuffle(copied)
+        lessons = rng.sample(lessons, len(lessons))
+        hidden = max(1, min(len(lessons) // HELD_BACK, 200))
+        check, train = [[model.spell(item) for item in part] for part in (lessons[:hidden], lessons[hidden:])]
+        kept_check, kept = copied[::HELD_BACK], [x for i, x in enumerate(copied) if i % HELD_BACK]
+        if not train or not kept:
+            raise GraftLabError("there are too few items to teach with")
+        size = options["batch_size"]
+
+        def measure() -> dict[str, float]:
+            with torch.inference_mode():
+                rows = [model.lesson_loss(check[i:i + size]) for i in range(0, len(check), size)]
+                return {"loss": sum(float(loss) for loss, _ in rows) / len(check),
+                        "right": sum(right for _, right in rows) / len(check),
+                        "distance": sum(float(model.distance(x)) for x in kept_check) / len(kept_check)}
+
+        before = measure()
+        say(f"before: {_line(before)}")
+        pairs = model.grow(names, options["rank"], seed)
+        weights = [t for pair in pairs.values() for t in pair]
+        optimizer = torch.optim.AdamW(weights, lr=options["learning_rate"], weight_decay=0.0)
+        order = [x for _ in range(options["epochs"]) for x in rng.sample(range(len(train)), len(train))]
+        batches = [order[i:i + size] for i in range(0, len(order), size)]
+        warm, start = max(1, len(batches) // 20), 0
+        if saved and saved.exists():
+            state = torch.load(saved, map_location=model.device, weights_only=True)
+            with torch.no_grad():
+                for mine, theirs in zip(weights, state["weights"], strict=True):
+                    mine.copy_(theirs)
+            optimizer.load_state_dict(state["optimizer"])
+            start = state["step"]
+            say(f"going on from step {start}")
+        for step in range(start, len(batches)):
+            for group in optimizer.param_groups:
+                group["lr"] = options["learning_rate"] * min((step + 1) / warm, (len(batches) - step) / (len(batches) - warm + 1))
+            with torch.enable_grad():
+                rows = sorted((train[i] for i in batches[step]), key=lambda row: len(row[0]))   # so little is filled up
+                for i in range(0, len(rows), AT_ONCE):
+                    (model.lesson_loss(rows[i:i + AT_ONCE])[0] / len(rows)).backward()
+                (options["keep"] * model.distance(kept[step % len(kept)])).backward()
+            if not torch.isfinite(torch.nn.utils.clip_grad_norm_(weights, 1.0)):
+                raise GraftLabError("teaching diverged; lower teach.learning_rate")
+            optimizer.step()
+            optimizer.zero_grad()
+            if (step + 1) % SAVE_EVERY == 0:
+                say(f"step {step + 1} of {len(batches)}: {_line(measure())}")
+                if saved:
+                    partial = saved.with_suffix(".partial")
+                    torch.save({"step": step + 1, "weights": [t.detach() for t in weights],
+                                "optimizer": optimizer.state_dict()}, partial)
+                    partial.replace(saved)
+        after, tensors = measure(), {}
+        say(f"after: {_line(after)}")
+        if after["loss"] < before["loss"]:
+            tensors = {name: _merge(name, base[name], down, up) for name, (down, up) in pairs.items()}
+            tensors = {name: t for name, t in tensors.items() if t.digest != base[name].digest}
+    finally:
+        model.close()
+    return tensors, {"lessons": {"taught": len(train), "copied": len(kept)}, "held_back": len(check), "before": before,
+                     "after": after, "steps": len(batches), "matrices": len(names),
+                     "generations": len(protected) + len(general)}
+
+
+def blend(old: Tensor, new: Tensor, strength: float) -> Tensor:
+    """The old tensor moved only part of the way to the new one, rounded once to its stored format."""
+    kind = hf.DTYPES[old.dtype]
+    a, b = (torch.frombuffer(bytearray(t.data), dtype=kind).double() for t in (old, new))
+    return Tensor(old.dtype, old.shape, (a + strength * (b - a)).to(kind).view(torch.uint8).numpy().tobytes())
+
+
 def libraries() -> dict[str, str]:
     names = ("torch", "transformers", "bitsandbytes")
     return {name: sys.modules[name].__version__ for name in names if sys.modules.get(name)}
+
+
+def _line(found: dict[str, float]) -> str:
+    return (f"{found['right']:.0%} of held-back lessons right, loss {found['loss']:.3f}, "
+            f"distance from the original {found['distance']:.4f}")
 
 
 def _train(model: Trainee, lessons: list[dict], weights: list[torch.Tensor], options: dict, seed: int) -> int:
