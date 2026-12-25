@@ -12,6 +12,18 @@ license-files = ["LICENSE"]
 authors = [{ name = "NoahOrejuela" }]
 dependencies = []           # the core uses the standard library only
 dynamic = ["version"]
+keywords = ["language-models", "model-editing", "interpretability", "ablation", "lora"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.urls]
+Repository = "https://github.com/NoahOrejuela/GraftLab"
+Issues = "https://github.com/NoahOrejuela/GraftLab/issues"
 
 [project.optional-dependencies]
 models = ["torch", "transformers"]   # to run real models
