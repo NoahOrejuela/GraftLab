@@ -37,7 +37,7 @@ def social() -> str:
 
 
 def sheet() -> str:
-    out = (text(80, 110, "GraftLab brand", 44, HEAD) + text(80, 152, "A neuron with one new part: black on white, orange graft.", 22)
+    out = (text(80, 110, "GraftLab brand", 44, HEAD) + text(80, 152, "Black on white, with an orange accent.", 22)
            + rect(80, 190, 1440, 2) + rect(80, 185, 120, 12, ACCENT, 4))
     out += tile(150, 280, 340) + wordmark(320 - word_width(100) / 2, 670, 100)
     for i, (style, name) in enumerate((("solid", "Primary"), ("outline", "Outline"))):

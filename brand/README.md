@@ -2,7 +2,7 @@
 
 <p align="center"><img src="brand-sheet.png" alt="The GraftLab brand sheet: logo, icon versions, small sizes and colors"></p>
 
-Black on white, with one orange graft. It is a sibling of [Fletch's brand](https://github.com/NoahOrejuela/Fletch/tree/main/brand):
+Black on white, with one orange accent. It is a sibling of [Fletch's brand](https://github.com/NoahOrejuela/Fletch/tree/main/brand):
 the same square tile, colors and type, with a neuron in place of the arrow.
 
 | File | Use |

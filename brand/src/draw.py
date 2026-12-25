@@ -218,5 +218,5 @@ def header(title, note, w=1600) -> str:
             + wordmark(w - 80 - word_width(34), 64, 34) + rect(80, 150, w - 160, 2) + rect(80, 145, 90, 12, ACCENT, 4))
 
 
-def footer(left, w=1600, h=1000) -> str:
-    return text(80, h - 32, left, 13) + text(w - 80, h - 32, "black, white, one orange graft", 13, anchor="end")
+def footer(label, h=1000) -> str:
+    return text(80, h - 32, label, 13)
