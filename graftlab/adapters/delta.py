@@ -31,7 +31,8 @@ def gated_delta_rule(query, key, value, g, beta, initial_state=None, output_fina
     kind, shared = query.dtype, value.shape[2] // key.shape[2]
     if shared > 1:   # one query and key head may serve several value heads
         query, key = (x.repeat_interleave(shared, dim=2) for x in (query, key))
-    query, key, value, beta, g = (x.transpose(1, 2).float() for x in (query, key, value, beta, g))
+    exact = torch.promote_types(kind, torch.float32)   # never less than 32 bits, and 64 for a model that runs in 64
+    query, key, value, beta, g = (x.transpose(1, 2).to(exact) for x in (query, key, value, beta, g))
     if use_qk_l2norm_in_kernel:
         query, key = qwen.l2norm(query, dim=-1, eps=1e-6), qwen.l2norm(key, dim=-1, eps=1e-6)
     query, beta, faded = query / query.shape[-1] ** 0.5, beta[..., None], g.cumsum(-1)
@@ -41,7 +42,7 @@ def gated_delta_rule(query, key, value, g, beta, initial_state=None, output_fina
     if initial_state is not None:
         state = initial_state.to(value)
         target = value - faded.exp()[..., None] * (key @ state)
-    system = (beta * (key @ key.transpose(-1, -2)) * left).tril(-1) + torch.eye(length)
+    system = (beta * (key @ key.transpose(-1, -2)) * left).tril(-1) + torch.eye(length, dtype=exact)
     written = torch.linalg.solve_triangular(system, beta * target, upper=False, unitriangular=True)
     out, final = ((query @ key.transpose(-1, -2)) * left) @ written, None
     if initial_state is not None:

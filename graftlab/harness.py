@@ -217,6 +217,28 @@ class Run:
         saved.unlink(missing_ok=True)
         return record
 
+    def weaken(self, edit_id: str, strength: float) -> dict:
+        """A new edit that goes only this share of the way from the base to a taught model. Trains nothing."""
+        edit = self._sound(edit_id)
+        if not self.ledger.find("teach", taught=edit_id):
+            raise Refused("weaken", f"{edit_id} is not a taught model.")
+        if isinstance(strength, bool) or not isinstance(strength, (int, float)) or not 0 < strength < 1:
+            raise Refused("weaken", "The strength must be between 0 and 1.")
+        if found := self.ledger.find("weaken", edit=edit_id, strength=strength):
+            return found[0]
+        self._need_open()
+        self._need_edits()
+        teacher = adapters.healer(self.cfg["eval"]["adapter"])
+        ops = [op | {"value": self.artifacts.add(teacher.blend(self.base[op["tensor"]], self.artifacts.get(op["value"]),
+                                                               strength))} for op in edit["body"]["ops"]]
+        weaker = edits.edit_id(ops)
+        check = edits.check(self.base, ops, self.units, self.artifacts, self.cfg["scope"]["protected_tensors"])[0]
+        record = self.ledger.append("weaken", {"strength": strength, "weaker": weaker}, edit=edit_id,
+                                    parents=[edit["id"]], base=self.base.state_hash)
+        self.ledger.append("edit", {"ops": ops, "rationale": f"{edit_id} at strength {strength}", "check": check},
+                           edit=weaker, parents=["R1", record["id"]], base=self.base.state_hash)
+        return record
+
     def predict(self, edit_id: str, gain: float, side_effects: str) -> dict:
         """Save what the driver expects, before any hidden item is scored."""
         self._need_open()

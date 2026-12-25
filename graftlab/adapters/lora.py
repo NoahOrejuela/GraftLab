@@ -29,6 +29,7 @@ from ..scoring import is_right
 from . import hf
 
 KEPT = 64        # teacher's likeliest tokens stored per position; the rest are held as one lump
+AT_ONCE = 16     # lessons held in memory together while teaching; a batch is made of several such parts
 SAVE_EVERY = 100   # teaching steps between saves, so a stopped run can go on
 HELD_BACK = 10   # one item in this many is never trained on, and shows whether healing helped
 
@@ -221,8 +222,9 @@ def teach(base: Weights, folder: Path, settings: dict, options: dict, names: Seq
             for group in optimizer.param_groups:
                 group["lr"] = options["learning_rate"] * min((step + 1) / warm, (len(batches) - step) / (len(batches) - warm + 1))
             with torch.enable_grad():
-                loss, _ = model.lesson_loss([train[i] for i in batches[step]])
-                (loss / len(batches[step])).backward()
+                rows = sorted((train[i] for i in batches[step]), key=lambda row: len(row[0]))   # so little is filled up
+                for i in range(0, len(rows), AT_ONCE):
+                    (model.lesson_loss(rows[i:i + AT_ONCE])[0] / len(rows)).backward()
                 (options["keep"] * model.distance(kept[step % len(kept)])).backward()
             if not torch.isfinite(torch.nn.utils.clip_grad_norm_(weights, 1.0)):
                 raise GraftLabError("teaching diverged; lower teach.learning_rate")
@@ -245,6 +247,13 @@ def teach(base: Weights, folder: Path, settings: dict, options: dict, names: Seq
     return tensors, {"lessons": {"taught": len(train), "copied": len(kept)}, "held_back": len(check), "before": before,
                      "after": after, "steps": len(batches), "matrices": len(names),
                      "generations": len(protected) + len(general)}
+
+
+def blend(old: Tensor, new: Tensor, strength: float) -> Tensor:
+    """The old tensor moved only part of the way to the new one, rounded once to its stored format."""
+    kind = hf.DTYPES[old.dtype]
+    a, b = (torch.frombuffer(bytearray(t.data), dtype=kind).double() for t in (old, new))
+    return Tensor(old.dtype, old.shape, (a + strength * (b - a)).to(kind).view(torch.uint8).numpy().tobytes())
 
 
 def libraries() -> dict[str, str]:

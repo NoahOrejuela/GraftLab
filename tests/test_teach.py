@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from graftlab import adapters, checkpoint, config
+from graftlab.checkpoint import Tensor
 from graftlab.errors import ConfigError
 from graftlab.export import export
 from graftlab.harness import Run
@@ -30,7 +31,11 @@ class Rules(RunCase):
             self.names, self.lessons = names, lessons
             return tensors, {"generations": len(protected) + len(general)}
 
-        teacher = SimpleNamespace(teach=mock.Mock(side_effect=teach), libraries=dict)
+        def blend(old, new, strength):
+            (a,), (b,) = old.values(), new.values()
+            return number(a + strength * (b - a))
+
+        teacher = SimpleNamespace(teach=mock.Mock(side_effect=teach), blend=blend, libraries=dict)
         for patch in (mock.patch.dict(adapters.HEALERS, stub="fake"), mock.patch.object(adapters, "healer", lambda _: teacher)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -69,6 +74,19 @@ class Rules(RunCase):
     def test_harm_done_by_teaching_is_reverted(self):
         run = self.begin({"skill.task": number(0.7), "skill.math": number(0.4)})
         self.assertEqual(run_teaching(run)["end"], "reverted: protected.math")
+
+    def test_a_model_that_drifts_too_far_is_weakened_until_it_fits(self):
+        """The stub's KL follows its `drift` weight, so the strongest version that fits is known."""
+        run = self.begin({"skill.task": number(0.9), "skill.drift": number(2.0)})
+        result = run_teaching(run)
+        tried = [r["body"]["kl"] for r in run.ledger.find("guard", mode="screen")]
+        budget = run.cfg["gate"]["kl_budget"]
+        self.assertTrue(all(kl >= budget for kl in tried[:-1]) and tried[-1] < budget and len(tried) > 1, tried)
+        self.assertEqual(result["end"], "confirmed")
+        strength = result["strength"]
+        self.assertAlmostEqual(checkpoint.load(export(run, self.folder / "out"))["skill.task"].values()[0],
+                               0.5 + strength * 0.4)
+        self.refused("weaken", run.weaken, result["edit"], 0.5)   # only the taught model itself
 
     def test_teaching_is_off_unless_the_task_asks_for_it(self):
         run = self.start()
@@ -122,6 +140,11 @@ class Training(Case):
         with torch.no_grad():   # counting by loss must agree with counting real answers, up to 16-bit rounding
             self.assertAlmostEqual(taught.lesson_loss([taught.spell(x) for x in self.lessons])[1], right[1], delta=3)
         self.assertEqual({n: t.digest for n, t in self.teach()[0].items()}, {n: t.digest for n, t in tensors.items()})
+
+    def test_blending_goes_part_of_the_way(self):
+        old, new = (Tensor("BF16", (2,), torch.tensor(v, dtype=torch.bfloat16).view(torch.uint8).numpy().tobytes())
+                    for v in ([1.0, 2.0], [2.0, -2.0]))
+        self.assertEqual(list(lora.blend(old, new, 0.5).values()), [1.5, 0.0])
 
     def test_a_stopped_run_goes_on_to_the_same_result(self):
         class Stop(Exception):
