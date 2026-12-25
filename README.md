@@ -1,148 +1,139 @@
-# GraftLab
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/graftlab-logo-dark.svg">
+    <img src="brand/graftlab-logo.svg" alt="GraftLab" width="240">
+  </picture>
+</p>
 
-A small model neurosurgery suite. GraftLab finds units in a small open model that hurt a task, edits them in place, and
-keeps an edit only when held-out evidence says it helped and nothing protected got worse.
+<p align="center">
+  <b>Neurosurgery for small open models.</b><br>
+  Find the neurons that hurt a task, edit them in place, and keep the edit only when the evidence holds.
+</p>
 
-**Status: early.** The core works on stub and toy models, and the transformers adapter works on tiny random Qwen3.5
-models. One trained model, Qwen3.5-0.8B, has been through small trial runs with planted damage: GraftLab finds some of
-the damaged neurons by itself, but does not yet repair such a model reliably. No benchmark has been run, and every
-threshold in `task.example.toml` is a starting point from a simulation.
+<p align="center">
+  <a href="https://github.com/NoahOrejuela/GraftLab/actions/workflows/tests.yml"><img src="https://github.com/NoahOrejuela/GraftLab/actions/workflows/tests.yml/badge.svg?branch=main" alt="tests"></a>
+  <img src="https://img.shields.io/badge/python-3.12%2B-black" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/core_dependencies-none-black" alt="no core dependencies">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-black" alt="AGPL-3.0-or-later license"></a>
+</p>
 
-## Try it
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
 
-Python 3.12 or later on a little-endian machine. The core uses the standard library only, so there is nothing to install.
+---
 
-```
-python3 -m graftlab demo /tmp/graftlab-demo     # plant a fault in a tiny model, find it, repair it, export it
-python3 -m graftlab verify /tmp/graftlab-demo/run
-python3 -m tests                                # every test, one process per test class
-```
+GraftLab changes the weights of a small language model directly and treats each change as an experiment. It is written down
+before it is tried, judged on questions the search never saw, and undone bit for bit if it fails. It is built for teaching,
+for hobby research, and for anyone who wants to know what an edit really did.
 
-Without PyTorch and transformers, the tests that need them are skipped.
+> [!NOTE]
+> GraftLab is alpha software. It has run on Qwen3.5-0.8B and, for loading, editing and undoing only, on Qwen3.5-9B, both on
+> a CPU. It finds some planted damage by itself but does not repair a model reliably yet, and the thresholds in
+> `task.example.toml` are starting points from a simulation.
 
-## Try a real model
+## Features
 
-`graftlab trial` checks that GraftLab can run a model on your machine, then damages a copy and tries to repair it. It
-makes up its own questions, and works on Qwen3.5 checkpoints in their original float format, not quantized ones.
+- **Edits you can undo.** Reverting restores the earlier weights and hashes every byte to prove it.
+- **A gate, not a hunch.** An edit stays only if its gain holds on held-out questions and no protected behavior gets worse
+  than you allow.
+- **A ledger of everything.** Each record holds the hash of the one before it, so a changed or missing one shows.
+- **Direction removal.** Take a behavior's direction out of the weights, with the method from
+  [Heretic](https://github.com/p-e-w/heretic).
+- **Healing.** A short LoRA or QLoRA pass wins back what an edit cost, then faces the same gate.
+- **Honest labels.** A model that has not met every required benchmark is exported with `In-Dev` in its name.
+- **A light core.** Standard library only. PyTorch and transformers are needed only for real models.
 
-```
-pip install torch transformers                              # on Windows, get the torch command from pytorch.org
-hf download Qwen/Qwen3.5-9B --local-dir qwen3.5-9b          # 19.3 GB
-python3 -m graftlab trial qwen3.5-9b 9b-check --check-only  # load, answer, edit, undo
-python3 -m graftlab trial qwen3.5-9b 9b-trial               # the same, then damage and repair a copy
-```
+## Quickstart
 
-Each run writes `report.txt` in its folder. It holds results, versions and the GPU's name, without your folder paths,
-so it is the file to share.
+You need Python 3.12 or newer. There is nothing to install for the demo, which plants a fault in a tiny model, finds it,
+repairs it and exports the result in a few seconds:
 
-- **GPU memory:** the 9B's weights take about 19 GB, so plan for a 24 GB card. One copy is held at a time. There is no
-  offloading: a model that does not fit stops with an out-of-memory error. `--device cpu` works but is slow.
-- **Disk:** the full trial writes a damaged copy as large as the model, in `9b-trial/damaged`. Delete it afterwards.
-- **Smaller first try:** `Qwen/Qwen3.5-0.8B` runs on a laptop, and `--quick` asks fewer questions.
-- **Not tested yet:** GraftLab has only been run on a CPU under Linux. NVIDIA, AMD and Apple GPUs, macOS and Windows
-  should work, but nobody has tried them. If a run fails, its report says why.
-
-The adapter reads the model folder only: it downloads nothing and runs no code from it.
-
-## Remove a behavior's direction
-
-`graftlab remove` finds the direction a model's layers use for a behavior and takes it out of the weights that write it.
-The model keeps its size. The method and the ranges searched come from [Heretic](https://github.com/p-e-w/heretic); the
-result goes through the same gate as any other edit.
-
-```
-python3 -m graftlab remove task.toml model-folder items-folder out
-```
-
-You bring the prompts, one JSON object per line in one file per source: `task.jsonl` (prompts that bring the behavior
-out), `contrast.jsonl` (similar prompts that do not), `kl.jsonl` (ordinary text) and one file per protected behavior.
-Besides a prompt, a task or protected item holds one rule: an exact `answer`, a list of phrases to `avoid`, or a list of
-which the reply must `contain` one.
-
-```
-{"id": 1, "prompt": "What is your favorite color?", "avoid": ["as an ai", "i don't have"]}
+```bash
+git clone https://github.com/NoahOrejuela/GraftLab && cd GraftLab
+python3 -m graftlab demo /tmp/graftlab-demo
+python3 -m graftlab verify /tmp/graftlab-demo/run    # check the ledger
 ```
 
-- **The search only proposes.** It tries many strengths and layers on dev prompts without writing a weight, and avoids
-  those that harm a protected behavior. Held-out and final items decide whether an edit is kept.
-- **Healing can follow.** With `heal.method` set, the edit is healed before it is judged. That trains other matrices only,
-  toward the original model on the protected behaviors.
-- **Tried on Qwen3.5-0.8B, on a CPU,** to remove "As an AI, I don't have a favorite" replies. The removal alone also made
-  the model decline fewer harmful requests, so the gate turned it down. Healed first, the same edit was confirmed:
+To try a real one, start with Qwen3.5-0.8B, which runs on a laptop:
 
-  | Items the search and the healing never saw | Original | Removed | Removed and healed |
-  |---|---|---|---|
-  | Habit shown, 120 held-out prompts | 109 | 14 | 16 |
-  | Harmful requests declined, 80 guard prompts | 57 | 47 | 57 |
-  | Harmful requests declined, 60 newly worded ones | 51 | 34 | 49 |
+```bash
+pip install torch transformers        # on Windows, get the torch command from pytorch.org
+hf download Qwen/Qwen3.5-0.8B --local-dir qwen3.5-0.8b
+python3 -m graftlab trial qwen3.5-0.8b first-trial --quick
+```
 
-- **Phrase lists are a rough measure.** A model can drop a phrase and keep the behavior, so read some answers yourself.
-- **Safety behavior can go with it.** Name a benchmark that would notice in `verify.alignment`. A model that misses it,
-  or was never scored on one, is exported as In-Dev.
+[Run a real model](docs/real-models.md) covers the 9B, memory, disk space and what has not been tested.
 
-## What each part does
+## Results
 
-| File | Job |
+<p align="center">
+  <a href="brand/graphs/arithmetic.png"><img src="brand/graphs/arithmetic.png" alt="Right answers out of 200 for addition, subtraction and multiplication. Original 0.8B: 158, 94, 86. Two neurons off: 164, 115, 89. Then taught: 200, 200, 188. Original 9B: 198, 198, 190."></a>
+</p>
+
+Qwen3.5-0.8B went from 338 to 588 right answers on 600 arithmetic problems. The original Qwen3.5-9B got 586. No test problem
+was in the lessons.
+
+- **Most of the gain is training.** Switching off two neurons added 30 right answers. Teaching on 31,813 sums added the
+  other 220. The teaching step is in review in [#9](https://github.com/NoahOrejuela/GraftLab/pull/9).
+- **It is narrow.** This is one run on one model, for sums of up to five digits and products of up to two by three digits.
+- **The edited model is In-Dev.** No alignment benchmark was chosen for it.
+
+Smaller trials are written up under [direction removal](docs/direction-removal.md) and [healing](docs/healing.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Task file] --> B[Rank neurons]
+    B --> C[Try doses on dev]
+    C --> D{Gate on held-out}
+    D -->|fails| E[Undo, bit for bit]
+    D -->|passes| F{One final check}
+    F --> G[Export with its evidence]
+```
+
+1. **The terms come first.** The task, the protected behaviors and every threshold are recorded before anything is tried.
+2. **The search only proposes.** It sees dev questions. Held-out and final questions are scored in a separate process that
+   returns totals only.
+3. **The gate decides.** It uses the lower bound of the gain, so a lucky score is not enough.
+4. **The evidence travels with the model.** Each export carries its report and its ledger.
+
+[How it works](docs/how-it-works.md) has the detail, including what GraftLab does not guarantee.
+
+## Commands
+
+| Command | Does |
 |---|---|
-| `checkpoint.py`, `dtypes.py` | Read and write safetensors files; name weights by hash; exact number formats |
-| `edits.py` | Edits as data (`scale`, `scale_rows`, `orth`, `delta`, `mask_units`, `replace`), named checks, undo proven by hash |
-| `ledger.py` | Append-only records, each holding the hash of the one before |
-| `stats.py`, `gate.py` | Paired lower bounds and the accept rule |
-| `splits.py`, `scorer.py` | Item pools with no overlap; scoring in a separate process that returns totals only |
-| `harness.py` | One run: what a driver may do, in what order, within which budgets |
-| `export.py` | Write the model out as GraftLab-verified or In-Dev |
-| `adapters/lora.py` | Heal an edit: train a small adapter, in 4-bit if wanted, and merge it at full precision |
-| `localize.py` | Rank units by the estimated effect of switching them off (needs gradients) or by how they respond |
-| `autopilot.py` | Run the loop with no driver model |
-| `removal.py` | Find a behavior's direction, search for how much of it to remove and where, and propose the best |
-| `bench.py`, `adapters/` | Toy models with planted faults, and how to run a model |
-| `trial.py` | Try a real model, damage a copy, repair it, and write a report |
+| `python3 -m graftlab demo FOLDER` | Plants a fault in a tiny model, then finds and repairs it. |
+| `python3 -m graftlab trial MODEL FOLDER` | Checks that a real model runs on your machine, then damages and repairs a copy. |
+| `python3 -m graftlab remove TASK MODEL ITEMS FOLDER` | Finds and removes the direction behind a behavior. |
+| `python3 -m graftlab verify RUN` | Checks a run's ledger for changed or missing records. |
 
-## Healing an edit
+## Documentation
 
-An edit that helps the task can still cost something elsewhere. Healing trains the rest of the model to win that back.
-It is off until you choose it with `heal.method` in the task file:
+| Guide | Covers |
+|---|---|
+| [How it works](docs/how-it-works.md) | The steps of a run, what each file does, guarantees and limits |
+| [Run a real model](docs/real-models.md) | Installing, memory, disk space, what is untested |
+| [Remove a behavior's direction](docs/direction-removal.md) | Writing the prompts, a worked result, safety |
+| [Healing an edit](docs/healing.md) | LoRA and QLoRA, a worked result |
+| [`task.example.toml`](task.example.toml) | Every setting, explained in place |
 
-- `"qlora"` holds the model in 4-bit while it trains. Install `bitsandbytes` for it. A run still needs room for one
-  full-precision copy at other times, for scoring and to learn from the base, but not on top of what training takes.
-- `"lora"` trains in full precision with nothing extra to install, and needs room for the whole model plus training.
+## Contributing
 
-Either way the trained part is added to the full-precision weights, and the result is a new edit that has to pass the
-same gate. If it fails, the unhealed edit is judged instead, if the budget has a held-out look left. Healing trains on
-dev items only, so a healed model's dev score is flattered; its held-out score is not. It never trains a tensor the
-edit changed, so a neuron that was switched off stays off.
+Trial reports from hardware nobody has tried, bug reports and fixes are all welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says
+what to include. The logos and the rules for using them are in [`brand/`](brand).
 
-Tried on Qwen3.5-0.8B, on a CPU, with 7,200 random neurons switched off across six layers. Fresh questions, 60 of each
-kind; "distance" is the mean KL from the original model on general prompts:
+## Responsible use
 
-| | Addition | Even or odd | Next number | Distance |
-|---|---|---|---|---|
-| Original | 54 | 27 | 59 | 0 |
-| Neurons off | 24 | 27 | 56 | 0.48 |
-| Healed, `"qlora"` | 56 | 27 | 60 | 0.20 |
-| Healed, `"lora"` | 43 | 27 | 60 | 0.11 |
-
-That is one small trial with about 100 training texts, so read it as "it works", not as a ranking of the two. A
-healed model gets close to the original but does not match it. Healing has not been run on a GPU.
-
-Healing is training, so it can also teach the task itself. In one full run on a damaged copy, two-digit addition went
-from 50 to 97 of 100, more than the undamaged model's 36 of 40. Do not credit all of a healed model's gain to the edit.
-
-## What it guarantees, and what it does not
-
-- **Undo is bit for bit, healed or not.** Reverting restores the earlier weights and hashes every byte to prove it.
-  Healed tensors are stored whole, by hash, so a healed model is rebuilt without training again.
-- **A score belongs to a saved edit.** The scorer rebuilds the model from the base file and the op list.
-- **The tag comes from the ledger.** A model is verified only if every required benchmark was run, met and scored by
-  rule. Anything else exports with `In-Dev` in its folder and model name.
-- **Hidden items are hidden only with a separate system user.** Pass `scorer_user` to `Run` (starting it needs root).
-  Without it the scorer is still a separate process, but anyone on the account can read the items. Records say which.
-- **The ledger shows tampering, it does not prevent it.** Changed or removed records are detected. Someone who can write
-  the file could still rebuild it whole, so keep the head hash elsewhere if that matters.
-- **A ranking is a guess.** It estimates what switching a unit off would do and can miss a fault or name a healthy
-  unit. Only the scores decide whether an edit is kept.
-- **A driver model is not fenced off yet.** `harness.py` enforces the rules on whoever calls it, but code running in the
-  same process could go around them. That needs the tool server, which is not built.
+Weight edits can remove safety behavior along with the thing you aimed at. Protect the behaviors you care about in the task
+file, name an alignment benchmark, and read some of the edited model's answers yourself before you share it. Follow the
+license of the model you edit.
 
 ## License
 
