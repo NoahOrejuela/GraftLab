@@ -25,14 +25,14 @@ def install() -> None:
 def gated_delta_rule(query, key, value, g, beta, initial_state=None, output_final_state=False,
                      use_qk_l2norm_in_kernel=False, **kwargs):
     length = query.shape[1]
-    if query.device.type != "cpu" or not 0 < length <= LONGEST or kwargs.get("cu_seqlens") is not None:
+    if query.device.type != "cpu" or query.dtype == torch.float64 or not 0 < length <= LONGEST \
+            or kwargs.get("cu_seqlens") is not None:   # 64-bit is for checking numbers, so nothing is swapped there
         return _original(query, key, value, g=g, beta=beta, initial_state=initial_state,
                          output_final_state=output_final_state, use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel, **kwargs)
     kind, shared = query.dtype, value.shape[2] // key.shape[2]
     if shared > 1:   # one query and key head may serve several value heads
         query, key = (x.repeat_interleave(shared, dim=2) for x in (query, key))
-    exact = torch.promote_types(kind, torch.float32)   # never less than 32 bits, and 64 for a model that runs in 64
-    query, key, value, beta, g = (x.transpose(1, 2).to(exact) for x in (query, key, value, beta, g))
+    query, key, value, beta, g = (x.transpose(1, 2).float() for x in (query, key, value, beta, g))
     if use_qk_l2norm_in_kernel:
         query, key = qwen.l2norm(query, dim=-1, eps=1e-6), qwen.l2norm(key, dim=-1, eps=1e-6)
     query, beta, faded = query / query.shape[-1] ** 0.5, beta[..., None], g.cumsum(-1)
@@ -42,7 +42,7 @@ def gated_delta_rule(query, key, value, g, beta, initial_state=None, output_fina
     if initial_state is not None:
         state = initial_state.to(value)
         target = value - faded.exp()[..., None] * (key @ state)
-    system = (beta * (key @ key.transpose(-1, -2)) * left).tril(-1) + torch.eye(length, dtype=exact)
+    system = (beta * (key @ key.transpose(-1, -2)) * left).tril(-1) + torch.eye(length)
     written = torch.linalg.solve_triangular(system, beta * target, upper=False, unitriangular=True)
     out, final = ((query @ key.transpose(-1, -2)) * left) @ written, None
     if initial_state is not None:
