@@ -8,7 +8,7 @@ from pathlib import Path
 from . import canonical, config, scoring
 from .errors import ConfigError
 
-DRIVER_MAY_READ = ("dev", "kl.dev", "contrast")   # and every dev.<behavior>
+DRIVER_MAY_READ = ("dev", "kl.dev", "contrast", "lessons")   # and every dev.<behavior>
 UNSCORED = ("kl", "contrast")
 
 
@@ -18,6 +18,7 @@ def build(cfg: dict, sources: dict[str, list[dict]]) -> tuple[dict[str, list[dic
     `sources` maps "task", each protected behavior and "kl" to items with an id, a prompt and (except kl) a rule:
     an exact `answer`, phrases to `avoid`, or phrases of which the reply must `contain` one. A run that removes a
     direction also needs "contrast": prompts like the task's that do not bring out the behavior, with no rule.
+    A run that teaches needs "lessons": task items to train on, each with an exact answer.
     "task.dev" may be given apart from "task" when dev items come from another file, such as a train set.
     """
     sizes, problems = config.pool_sizes(cfg), []
@@ -28,7 +29,7 @@ def build(cfg: dict, sources: dict[str, list[dict]]) -> tuple[dict[str, list[dic
         raise ConfigError([f"item sources must be exactly {sorted(wanted)}, got {sorted(sources)}"])
     pools, seen, dropped = {}, set(), {}
     # Pools the decision rests on come first, so a shared prompt is dropped from dev and not from final.
-    for source in sorted(sources, key=lambda s: (s == "task.dev", s in UNSCORED, s)):
+    for source in sorted(sources, key=lambda s: (s == "lessons", s == "task.dev", s in UNSCORED, s)):
         items = sorted(sources[source], key=lambda item: str(item.get("id")))
         ids = [item.get("id") for item in items]
         if None in ids or len(set(ids)) != len(ids):
@@ -40,6 +41,9 @@ def build(cfg: dict, sources: dict[str, list[dict]]) -> tuple[dict[str, list[dic
         if source not in UNSCORED and not all(map(_has_rule, items)):
             problems.append(f"{source}: every item needs one of {', '.join(scoring.RULES)}: text for answer, a list of "
                             "phrases for the others")
+            continue
+        if source == "lessons" and any("answer" not in item for item in items):
+            problems.append("lessons: every item needs an exact answer to be taught")
             continue
         fresh = []
         for item in items:
@@ -93,6 +97,6 @@ def _source(pool: str, sources: dict) -> str:
         return "kl"
     if pool == "dev" and "task.dev" in sources:
         return "task.dev"
-    if pool == "contrast":
-        return "contrast"
+    if pool in ("contrast", "lessons"):
+        return pool
     return pool.partition(".")[2] or "task"

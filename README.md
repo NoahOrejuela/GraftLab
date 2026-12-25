@@ -80,6 +80,24 @@ which the reply must `contain` one.
 - **Safety behavior can go with it.** Name a benchmark that would notice in `verify.alignment`. A model that misses it,
   or was never scored on one, is exported as In-Dev.
 
+## Teach a skill
+
+`graftlab teach` trains a model on answers you know are right, such as sums a script worked out. It adds small matrices
+next to the model's own, trains only those, and merges them into the full-precision weights. While it learns, it also
+copies the untouched model on protected behaviors and general text, so that the rest stays close to what it was.
+
+```
+python3 -m graftlab teach task.toml model-folder items-folder out
+```
+
+The items folder is like the one for `remove`, with `lessons.jsonl` (a prompt and an exact `answer` per line) in place of
+`contrast.jsonl`. Settings are in the `[teach]` part of `task.example.toml`.
+
+- **The same gate decides.** No lesson may share a prompt with a scored item, but only the wording is compared: leave out
+  near-copies, such as 3 + 5 when 5 + 3 is scored, yourself.
+- **It can be stopped.** Progress is saved every 100 steps, and the same command goes on from there.
+- **This is training, not surgery.** It changes most matrices a little. Undo is still bit for bit.
+
 ## What each part does
 
 | File | Job |
@@ -91,11 +109,13 @@ which the reply must `contain` one.
 | `splits.py`, `scorer.py` | Item pools with no overlap; scoring in a separate process that returns totals only |
 | `harness.py` | One run: what a driver may do, in what order, within which budgets |
 | `export.py` | Write the model out as GraftLab-verified or In-Dev |
-| `adapters/lora.py` | Heal an edit: train a small adapter, in 4-bit if wanted, and merge it at full precision |
+| `adapters/lora.py` | Heal an edit or teach a skill: train a small adapter, and merge it at full precision |
+| `adapters/delta.py` | Run Qwen3.5's linear attention faster on a CPU |
 | `localize.py` | Rank units by the estimated effect of switching them off (needs gradients) or by how they respond |
 | `autopilot.py` | Run the loop with no driver model |
 | `removal.py` | Find a behavior's direction, search for how much of it to remove and where, and propose the best |
 | `bench.py`, `adapters/` | Toy models with planted faults, and how to run a model |
+| `teaching.py` | Teach a skill from known answers, and take the result through the gate |
 | `trial.py` | Try a real model, damage a copy, repair it, and write a report |
 
 ## Healing an edit

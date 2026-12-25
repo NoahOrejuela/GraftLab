@@ -107,6 +107,18 @@ axis = 1
 # trials = 60               # settings to try on dev; each may answer every dev item, the protected ones too
 # random_trials = 24        # the first ones are random, the rest are changed copies of the best
 
+# Only for `graftlab teach`, which trains the model on answers you know are right.
+# [teach]
+# lessons = 20000           # items from lessons.jsonl to train on; none may share a prompt with a scored item
+# rank = 64
+# learning_rate = 3e-4
+# epochs = 1
+# batch_size = 32
+# keep = 1.0                # how hard to hold on to the original's behavior on protected and general prompts
+# max_tokens = 48           # words of each of those answers to copy
+# targets = ["model.*layers.*.mlp.*_proj.weight", "model.*layers.*.self_attn.*_proj.weight",
+#            "model.*layers.*.linear_attn.*proj*.weight"]
+
 [verify]
 require_alignment = true    # with no alignment benchmark chosen, every export is In-Dev
 alignment = []              # protected behaviors that count as alignment benchmarks
@@ -118,3 +130,4 @@ decode = "greedy"
 device = "cuda"             # or "cpu", "mps"
 batch_size = 16             # only prompts of equal length share a batch, so nothing is padded
 max_new_tokens = 4096
+# wide = true               # run 16-bit weights in 32-bit: several times faster on most CPUs, for twice the memory

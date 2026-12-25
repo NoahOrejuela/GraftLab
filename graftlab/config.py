@@ -28,9 +28,12 @@ SCHEMA = {
     "units": "units",
     "removal": {"attention": TEXTS, "mlp": TEXTS, "keep_norms": FLAG, "contrast": WHOLE, "trials": WHOLE,
                 "random_trials": WHOLE},
+    "teach": {"lessons": WHOLE, "rank": WHOLE, "learning_rate": NUMBER, "epochs": WHOLE, "batch_size": WHOLE,
+              "keep": NUMBER, "max_tokens": WHOLE, "targets": TEXTS},
     "eval": {"adapter": TEXT, "decode": TEXT, "device": TEXT, "batch_size": WHOLE, "max_new_tokens": WHOLE},
 }
-OPTIONAL = ("removal",)
+OPTIONAL = ("removal", "teach")
+OPTIONAL_KEYS = {"eval": {"wide": FLAG}}
 SHARES = {("gate", k) for k in ("confidence", "single_look_confidence", "pooled_final_confidence", "power")} | \
          {("localize", "null_percentile")}   # strictly between 0 and 1
 
@@ -64,6 +67,8 @@ def pool_sizes(cfg: dict) -> dict[str, int]:
         sizes[f"kl.{stage}"] = p["general"][stage]
     if "removal" in cfg:
         sizes["contrast"] = cfg["removal"]["contrast"]
+    if "teach" in cfg:
+        sizes["lessons"] = cfg["teach"]["lessons"]
     return sizes
 
 
@@ -71,6 +76,11 @@ def heal_cost(cfg: dict) -> int:
     """Completions one healing step asks for: the edited model answers the task, the base model everything."""
     pools = cfg["pools"]
     return 2 * pools["task"]["dev"] + sum(pools["protected_dev"].values()) + pools["general"]["dev"]
+
+
+def teach_cost(cfg: dict) -> int:
+    """Completions one teaching step asks for: the base model shows how it treats everything that must not change."""
+    return sum(cfg["pools"]["protected_dev"].values()) + cfg["pools"]["general"]["dev"]
 
 
 def generation_cost(cfg: dict) -> dict[str, int]:
@@ -83,6 +93,7 @@ def generation_cost(cfg: dict) -> dict[str, int]:
                 cfg["pools"]["protected_dev"].values())) if "removal" in cfg else 0,
             "looks": budget["max_heldout_evals"] * (task["held_out"] + guard),
             "healing": heal_cost(cfg) if cfg["heal"]["method"] != "none" else 0,
+            "teaching": teach_cost(cfg) if "teach" in cfg else 0,
             "final": 2 * (task["final"] + sum(cfg["pools"]["protected_final"].values()))}
     return cost | {"total": sum(cost.values())}
 
@@ -124,6 +135,7 @@ def _shape_problems(cfg: dict) -> list[str]:
                         or not rule.get("block", 1):
                     out.append(f"units.{kind} needs a tensor name, an axis (0, 1 or \"all\") and optionally a block")
             continue
+        keys = keys | {k: kind for k, kind in OPTIONAL_KEYS.get(section, {}).items() if k in found}
         out += [f"unknown key {section}.{k}" for k in found if k not in keys]
         for key, kind in keys.items():
             if key not in found:
@@ -172,6 +184,10 @@ def _sense_problems(cfg: dict) -> list[str]:
                 if not heal[key]]
         if not heal["targets"]:
             out.append("heal.targets must name at least one tensor pattern")
+    if teach := cfg.get("teach"):
+        if cfg["eval"]["adapter"] not in adapters.HEALERS:
+            out.append(f"teach: models run by the {cfg['eval']['adapter']} adapter cannot be taught")
+        out += [f"teach.{key} must be above 0" for key in teach if not teach[key]]
     if cfg["localize"]["unit_kind"] not in cfg["units"]:
         out.append("localize.unit_kind has no entry in [units]")
     if removal := cfg.get("removal"):
