@@ -7,11 +7,9 @@ import json
 import shutil
 from pathlib import Path
 
-from . import checkpoint, edits
+from . import cards, checkpoint, edits
 from .errors import GraftLabError, Refused
 from .harness import Run
-
-TAG = "In-Dev"
 
 
 def status(run: Run, edit_id: str) -> dict:
@@ -62,9 +60,9 @@ def export(run: Run, folder: str | Path, edit_id: str | None = None) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{_safe(run.cfg['task']['model'])}-GraftLab-{_safe(run.cfg['task']['name'])}-v"
     version = 1
-    while any(folder.glob(f"{stem}{version}")) or any(folder.glob(f"{stem}{version}-{TAG}")):
+    while any(folder.glob(f"{stem}{version}")) or any(folder.glob(f"{stem}{version}-{cards.TAG}")):
         version += 1
-    name = f"{stem}{version}" + ("" if found["verified"] else f"-{TAG}")
+    name = f"{stem}{version}" + ("" if found["verified"] else f"-{cards.TAG}")
 
     # Rebuilt from the base file and the saved ops, then read back from disk: the files must be the scored model.
     weights = edits.build(checkpoint.load(run.base_path), edit["body"]["ops"], run.units, run.artifacts)
@@ -79,7 +77,7 @@ def export(run: Run, folder: str | Path, edit_id: str | None = None) -> Path:
             elif file.is_file() and not file.name.endswith((".safetensors", ".index.json")) and \
                     file.name.lower() != "readme.md":
                 shutil.copy2(file, partial / file.name)
-    label = "GraftLab-verified" if found["verified"] else TAG
+    label = cards.VERIFIED if found["verified"] else cards.TAG
     checkpoint.save(weights, partial / "model.safetensors", {"name": name, "graftlab_status": label})
     want = edit["body"]["check"]["state_hash"]
     if checkpoint.load(partial / "model.safetensors").rehash() != want:
@@ -91,7 +89,8 @@ def export(run: Run, folder: str | Path, edit_id: str | None = None) -> Path:
     for file, content in (("config.json", settings), ("graftlab-report.json", report),
                           ("graftlab-ledger.json", run.ledger.all())):
         (partial / file).write_text(json.dumps(content, indent=2) + "\n")
-    (partial / "README.md").write_text(_card(run, report))
+    operation = cards.from_ledger(run.ledger, name)
+    cards.write(partial, cards.with_base_folder(operation, checkpoint.folder_of(run.base_path)), replace=True)
     partial.rename(folder / name)
     return folder / name
 
@@ -111,25 +110,6 @@ def _scores(run: Run, edit_id: str) -> list[dict]:
                   "confidence": r["confidence"], "scoring": r["scoring"],
                   "isolated": record["env"]["isolated"]} for pool, r in results.items()]
     return rows
-
-
-def _card(run: Run, report: dict) -> str:
-    lines = [f"# {report['name']}", "", f"**Status: {report['status']}.** A workshopped version of "
-             f"{run.cfg['task']['model']}, made with GraftLab.", ""]
-    if report["reasons"]:
-        lines += ["Why it is not verified:", "", *(f"- {r}" for r in report["reasons"]), ""]
-    better = [s for s in report["scores"] if s["edited"] > s["base"]]
-    if better:
-        lines += ["Where it scored above its base (observed, see the bound for how sure that is):", "",
-                  *(f"- {s['pool']}: {s['base']:.3f} to {s['edited']:.3f} [{s['record']}]" for s in better), ""]
-    lines += ["| Pool | Items | Base | Edited | Lower bound of gain | Scored by | Record |",
-              "|---|---|---|---|---|---|---|",
-              *(f"| {s['pool']} | {s['items']} | {s['base']:.3f} | {s['edited']:.3f} | {s['lower_bound']:+.3f} at "
-                f"{s['confidence']} | {s['scoring']} | {s['record']} |" for s in report["scores"]), "",
-              "Limits: only the pools above were tested, on the unquantized weights."]
-    if not all(s["isolated"] for s in report["scores"]):
-        lines.append("The scorer did not run under its own system user, so the hidden items were readable on that machine.")
-    return "\n".join(lines) + "\n"
 
 
 def _safe(text: str) -> str:

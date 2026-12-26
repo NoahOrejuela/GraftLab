@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GraftLab operation",
+  "description": "What was done to a model, in order. GraftLab writes one with every export, and `graftlab card` turns one written by hand or by a script into cards.",
+  "type": "object",
+  "required": ["format", "name", "goal", "base", "changes", "procedure"],
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "graftlab.operation/1"},
+    "name": {"type": "string", "minLength": 1, "description": "The new model's name. GraftLab adds -In-Dev when it is missing."},
+    "status": {"enum": ["In-Dev", "GraftLab-verified"], "description": "Leave out, or In-Dev. Only an export from a run can say verified."},
+    "goal": {"type": "string", "minLength": 1, "description": "What the operation was meant to do, in a sentence."},
+    "protected": {"type": "array", "items": {"type": "string"}, "description": "Behaviors that were not to get worse."},
+    "base": {
+      "type": "object", "required": ["name"], "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "hash": {"type": "string", "description": "GraftLab's hash of the weights before the operation."},
+        "parameters": {"type": "integer", "minimum": 1}
+      }
+    },
+    "result": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "hash": {"type": "string", "description": "GraftLab's hash of the weights after the operation."},
+        "edit": {"type": "string"},
+        "changed_fraction": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "changes": {
+      "type": "array", "minItems": 1, "description": "What is different in the weights.",
+      "items": {
+        "type": "object", "required": ["summary"], "additionalProperties": false,
+        "properties": {
+          "summary": {"type": "string", "minLength": 1},
+          "op": {"type": "string"},
+          "details": {"type": "object"}
+        }
+      }
+    },
+    "procedure": {
+      "type": "array", "minItems": 1, "description": "Every step in order, including what was tried and dropped.",
+      "items": {
+        "type": "object", "required": ["action", "summary"], "additionalProperties": false,
+        "properties": {
+          "action": {"type": "string", "minLength": 1, "description": "A word or two, such as rank, train, score."},
+          "summary": {"type": "string", "minLength": 1},
+          "used": {"type": "boolean", "description": "false when nothing from this step is in the final model."},
+          "time": {"type": "string"},
+          "edit": {"type": "string"},
+          "records": {"type": "array", "items": {"type": "string"}},
+          "details": {"type": "object", "description": "Settings and numbers, in any shape."}
+        }
+      }
+    },
+    "scores": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["pool", "items", "base", "edited"], "additionalProperties": false,
+        "properties": {
+          "pool": {"type": "string", "minLength": 1, "description": "The set of questions."},
+          "items": {"type": "integer", "minimum": 1},
+          "base": {"type": "number", "minimum": 0, "maximum": 1, "description": "Share right before the operation."},
+          "edited": {"type": "number", "minimum": 0, "maximum": 1, "description": "Share right after it."},
+          "lower_bound": {"type": "number", "description": "Lower bound of the gain."},
+          "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+          "scoring": {"enum": ["rule", "judge"]},
+          "isolated": {"type": "boolean"},
+          "record": {"type": "string"}
+        }
+      }
+    },
+    "reasons": {"type": "array", "items": {"type": "string"}, "description": "Why the model is not verified."},
+    "limits": {"type": "array", "items": {"type": "string"}, "description": "What was not tested, or is known to fail."},
+    "undo": {"type": "string", "description": "How to get the earlier weights back."},
+    "evidence": {
+      "type": "object", "required": ["ledger_head", "record"], "additionalProperties": false,
+      "description": "Written by GraftLab only: the ledger this was read from.",
+      "properties": {"ledger_head": {"type": "string"}, "record": {"type": "string"}}
+    },
+    "earlier": {
+      "type": "array", "items": {"type": "object"},
+      "description": "Written by GraftLab only: operations already done to the base model, oldest first."
+    }
+  }
+}

@@ -46,6 +46,8 @@ for hobby research, and for anyone who wants to know what an edit really did.
   [Heretic](https://github.com/p-e-w/heretic).
 - **Healing.** A short LoRA or QLoRA pass wins back what an edit cost, then faces the same gate.
 - **Honest labels.** A model that has not met every required benchmark is exported with `In-Dev` in its name.
+- **Two cards per model.** A model card says what it is and how it scored. An operation card says what was done to it,
+  step by step, including what was tried and dropped.
 - **A light core.** Standard library only. PyTorch and transformers are needed only for real models.
 
 ## Quickstart
@@ -102,7 +104,7 @@ flowchart LR
 2. **The search only proposes.** It sees dev questions. Held-out and final questions are scored in a separate process that
    returns totals only.
 3. **The gate decides.** It uses the lower bound of the gain, so a lucky score is not enough.
-4. **The evidence travels with the model.** Each export carries its report and its ledger.
+4. **The evidence travels with the model.** Each export carries its cards, its report and its ledger.
 
 [How it works](docs/how-it-works.md) has the detail, including what GraftLab does not guarantee.
 
@@ -114,6 +116,7 @@ flowchart LR
 | `python3 -m graftlab trial MODEL FOLDER` | Checks that a real model runs on your machine, then damages and repairs a copy. |
 | `python3 -m graftlab remove TASK MODEL ITEMS FOLDER` | Finds and removes the direction behind a behavior. |
 | `python3 -m graftlab teach TASK MODEL ITEMS FOLDER` | Trains a model on answers you know are right, and keeps the rest as it was. |
+| `python3 -m graftlab card SOURCE FOLDER` | Writes a model card and an operation card from a run, or from a JSON file or pipe. |
 | `python3 -m graftlab verify RUN` | Checks a run's ledger for changed or missing records. |
 
 ## Documentation
@@ -125,6 +128,7 @@ flowchart LR
 | [Remove a behavior's direction](docs/direction-removal.md) | Writing the prompts, a worked result, safety |
 | [Healing an edit](docs/healing.md) | LoRA and QLoRA, a worked result |
 | [Teach a skill](docs/teaching.md) | Writing the lessons, a worked result, limits |
+| [Model and operation cards](docs/operation-cards.md) | What each export says about itself, and describing work done outside a run |
 | [`task.example.toml`](task.example.toml) | Every setting, explained in place |
 
 ## Contributing
