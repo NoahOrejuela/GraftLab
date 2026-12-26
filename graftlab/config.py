@@ -30,10 +30,16 @@ SCHEMA = {
                 "random_trials": WHOLE},
     "teach": {"lessons": WHOLE, "rank": WHOLE, "learning_rate": NUMBER, "epochs": WHOLE, "batch_size": WHOLE,
               "keep": NUMBER, "max_tokens": WHOLE, "targets": TEXTS},
+    "loop": {"attention": TEXTS, "mlp": TEXTS},
     "eval": {"adapter": TEXT, "decode": TEXT, "device": TEXT, "batch_size": WHOLE, "max_new_tokens": WHOLE},
 }
-OPTIONAL = ("removal", "teach")
-OPTIONAL_KEYS = {"eval": {"wide": FLAG}}
+OPTIONAL = ("removal", "teach", "loop")
+LOOP_SEARCH = {"widths": "wholes", "start_every": WHOLE, "passes": WHOLE, "strengths": "numbers", "parts": TEXTS,
+               "max_loops": WHOLE, "trials": WHOLE}
+OPTIONAL_KEYS = {"eval": {"wide": FLAG}, "loop": LOOP_SEARCH | {"ranges": "loops"}}
+KINDS = {"sizes": "a table of numbers above 0", "caps": "a table of numbers above 0",
+         "wholes": "a list of different whole numbers above 0", "numbers": "a list of different numbers above 0",
+         "loops": "a list of tables with layers (first and last), passes, strength and parts"}
 SHARES = {("gate", k) for k in ("confidence", "single_look_confidence", "pooled_final_confidence", "power")} | \
          {("localize", "null_percentile")}   # strictly between 0 and 1
 
@@ -83,6 +89,11 @@ def teach_cost(cfg: dict) -> int:
     return sum(cfg["pools"]["protected_dev"].values()) + cfg["pools"]["general"]["dev"]
 
 
+def loop_trials(cfg: dict) -> int:
+    loop = cfg.get("loop", {})
+    return 1 if "ranges" in loop else loop.get("trials", -1)   # -1: no loops, so not even the original is asked
+
+
 def generation_cost(cfg: dict) -> dict[str, int]:
     """Completions in a run that spends every edit and look. The base is scored twice at the start, to measure noise."""
     task, budget = cfg["pools"]["task"], cfg["budget"]
@@ -91,6 +102,7 @@ def generation_cost(cfg: dict) -> dict[str, int]:
             "doses": budget["max_edits"] * task["dev"],
             "search": (cfg["removal"]["trials"] + 1) * (task["dev"] + sum(
                 cfg["pools"]["protected_dev"].values())) if "removal" in cfg else 0,
+            "loops": (loop_trials(cfg) + 1) * (task["dev"] + sum(cfg["pools"]["protected_dev"].values())),
             "looks": budget["max_heldout_evals"] * (task["held_out"] + guard),
             "healing": heal_cost(cfg) if cfg["heal"]["method"] != "none" else 0,
             "teaching": teach_cost(cfg) if "teach" in cfg else 0,
@@ -115,6 +127,14 @@ def _is(kind: str, value) -> bool:
     if kind in ("sizes", "caps"):
         return isinstance(value, dict) and all(_is(WHOLE if kind == "sizes" else NUMBER, v) and v > 0
                                                for v in value.values())
+    if kind in ("wholes", "numbers"):
+        return isinstance(value, list) and bool(value) and len(set(map(str, value))) == len(value) and \
+            all(_is(WHOLE if kind == "wholes" else NUMBER, v) and v > 0 for v in value)
+    if kind == "loops":
+        return isinstance(value, list) and bool(value) and all(
+            isinstance(v, dict) and set(v) == {"layers", "passes", "strength", "parts"} and _is(WHOLE, v["passes"])
+            and _is(NUMBER, v["strength"]) and v["strength"] > 0 and isinstance(v["layers"], list)
+            and len(v["layers"]) == 2 and all(_is(WHOLE, n) for n in v["layers"]) and _is(TEXT, v["parts"]) for v in value)
     raise AssertionError(kind)
 
 
@@ -141,7 +161,7 @@ def _shape_problems(cfg: dict) -> list[str]:
             if key not in found:
                 out.append(f"missing key {section}.{key}")
             elif not _is(kind, found[key]):
-                out.append(f"{section}.{key} must be {'a table of numbers above 0' if kind in ('sizes', 'caps') else kind}")
+                out.append(f"{section}.{key} must be {KINDS.get(kind, kind)}")
             elif (section, key) in SHARES and not 0 < found[key] < 1:
                 out.append(f"{section}.{key} must be between 0 and 1")
     return out
@@ -199,6 +219,10 @@ def _sense_problems(cfg: dict) -> list[str]:
             out.append("removal.random_trials must be at least 1 and at most removal.trials")
         if not removal["contrast"]:
             out.append("removal.contrast must be at least 1")
+    if loop := cfg.get("loop"):
+        out += _loop_problems(loop)
+        if heal["method"] != "none":
+            out.append("heal.method must be \"none\" with [loop]: healing would train each pass apart from the others")
     if out:
         return out
     for b in sorted(behaviors):
@@ -219,4 +243,30 @@ def _sense_problems(cfg: dict) -> list[str]:
     if cost["total"] - cost["final"] + reserve > budget["max_generations"]:
         out.append(f"a run that spends every edit and look needs {cost['total'] - cost['final']} generations before "
                    f"the {reserve:.0f} kept back; max_generations is {budget['max_generations']}")
+    return out
+
+
+def _loop_problems(loop: dict) -> list[str]:
+    out, names = [], loop["attention"] + loop["mlp"]
+    if not names or any(name.count("{layer}.") != 1 for name in names) or \
+            len({name.partition("{layer}")[0] for name in names}) != 1:
+        out.append("loop.attention and loop.mlp must name matrices of the same layers, each with one {layer}")
+    given = loop.get("ranges")
+    if given is not None and set(loop) & set(LOOP_SEARCH):
+        out.append("loop.ranges says which layers to loop, so leave out the settings of the search: "
+                   + ", ".join(k for k in LOOP_SEARCH if k in loop))
+    if given is None:
+        out += [f"missing key loop.{key}" for key in LOOP_SEARCH if key not in loop]
+        out += [f"loop.{key} must be at least 1" for key in ("start_every", "max_loops") if loop.get(key) == 0]
+    if any(passes < 2 for passes in ([loop.get("passes", 2)] if given is None else [r["passes"] for r in given])):
+        out.append("a loop needs passes of 2 or more")
+    parts = loop.get("parts", []) if given is None else [r["parts"] for r in given]
+    if not set(parts) <= {"both", *adapters.PARTS}:
+        out.append("the parts of a loop must be \"both\", \"attention\" or \"mlp\"")
+    elif any(not loop[p] for part in parts for p in adapters.PARTS if part == p):
+        out.append("a loop of one part needs that part's matrices named in [loop]")
+    if given:
+        spans = sorted(r["layers"] for r in given)
+        if any(a > b for a, b in spans) or any(b >= c for (_, b), (c, _) in zip(spans, spans[1:])):
+            out.append("loop.ranges must each run from a first to a last layer and may not overlap")
     return out

@@ -10,6 +10,7 @@ from math import fsum, sumprod
 from .. import dtypes, edits
 from ..checkpoint import Tensor
 from ..scoring import log_softmax
+from . import schedule
 
 DOMAINS = ("task", "math", "code", "manners", "general")
 DIGITS = 16
@@ -68,6 +69,17 @@ class Adapter:
                for r in removals]
         kept = self.layers
         self.layers = Adapter(edits.build(self.weights, ops, {}, artifacts)).layers
+        try:
+            yield
+        finally:
+            self.layers = kept
+
+    @contextmanager
+    def looping(self, loops, writes):
+        kept = self.layers
+        self.layers = [kept[i] if loop is None else
+                       (*kept[i][:2], [[loop.mlp * x for x in column] for column in kept[i][2]])
+                       for i, loop in schedule(len(kept), loops)]
         try:
             yield
         finally:

@@ -1,6 +1,6 @@
 """How to run a model. One adapter per architecture, chosen by name in task.toml."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from importlib import import_module
 from pathlib import Path
@@ -14,6 +14,7 @@ NAMES = ("stub", "toy", "transformers")
 MODULES = {"transformers": "hf"}   # a module named transformers would hide the library
 HEALERS = {"transformers": "lora"}   # adapters whose models can be trained, and the module that does it
 Unit = tuple[int, int]   # layer, index
+PARTS = ("attention", "mlp")   # what a layer does, in this order
 
 
 class Removal(NamedTuple):
@@ -22,6 +23,28 @@ class Removal(NamedTuple):
     direction: Sequence[float]
     strength: float
     keep_norms: bool
+
+
+class Loop(NamedTuple):
+    """Layers first to last run `passes` times. Every pass after the first writes at these strengths."""
+    first: int
+    last: int
+    passes: int
+    attention: float
+    mlp: float
+
+
+def schedule(layers: int, loops: Sequence[Loop]) -> list[tuple[int, Loop | None]]:
+    """Which layer runs at each step, with its loop when the step is a repeat."""
+    steps, at = [], 0
+    for loop in sorted(loops):
+        if not at <= loop.first <= loop.last < layers or loop.passes < 2:
+            raise GraftLabError(f"loops need two passes or more, lie within the model's {layers} layers and do not "
+                                "overlap")
+        steps += [(i, None) for i in range(at, loop.last + 1)]
+        steps += [(i, loop) for _ in range(loop.passes - 1) for i in range(loop.first, loop.last + 1)]
+        at = loop.last + 1
+    return steps + [(i, None) for i in range(at, layers)]
 
 
 class Adapter(Protocol):
@@ -50,6 +73,10 @@ class Adapter(Protocol):
 
     def removing(self, removals: Sequence[Removal]) -> AbstractContextManager[None]:
         """While open, the model answers as if these directions had been removed. The weights stay as they are."""
+
+    def looping(self, loops: Sequence[Loop], writes: Mapping[str, Sequence[str]]) -> AbstractContextManager[None]:
+        """While open, the model runs these layers again. `writes` names, for each of PARTS, the matrices that part
+        writes through, with {layer}."""
 
     def close(self) -> None:
         """Give back the memory, on the GPU too. The scorer is another process and needs room for its own copy."""

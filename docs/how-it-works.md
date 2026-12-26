@@ -35,6 +35,7 @@ a person or another model decides what to try: `harness.py` is the only way in.
 | `localize.py` | Rank units by the estimated effect of switching them off (needs gradients) or by how they respond |
 | `autopilot.py` | Run the loop with no driver model |
 | `removal.py` | Find a behavior's direction, search for how much of it to remove and where, and propose the best |
+| `looping.py` | Repeat layers without changing an answer, search for the loop that helps, and open it as an edit |
 | `bench.py`, `adapters/` | Toy models with planted faults, and how to run a model |
 | `teaching.py` | Teach a skill from known answers, and take the result through the gate |
 | `trial.py` | Try a real model, damage a copy, repair it, and write a report |

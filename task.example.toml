@@ -119,6 +119,27 @@ axis = 1
 # targets = ["model.*layers.*.mlp.*_proj.weight", "model.*layers.*.self_attn.*_proj.weight",
 #            "model.*layers.*.linear_attn.*proj*.weight"]
 
+# Only for `graftlab loop`, which runs some layers more than once. The names must share their layers. Raise
+# scope.changed_fraction_cap: opening a loop fills whole matrices, about 0.025 of the 0.8B for four layers.
+# [loop]
+# attention = ["model.language_model.layers.{layer}.self_attn.o_proj.weight",      # what each part of a layer
+#              "model.language_model.layers.{layer}.linear_attn.out_proj.weight"]   # writes its output through
+# mlp = ["model.language_model.layers.{layer}.mlp.down_proj.weight"]
+# widths = [4]              # how many layers in a row to loop
+# start_every = 2           # try a range at every second layer
+# passes = 2                # how often the range runs in all
+# strengths = [1.0, 0.6]    # how strongly the later passes write; the first is tried on every range, the rest on the best 3
+# parts = ["both"]          # what to repeat of each layer: "both", "attention" or "mlp"
+# max_loops = 1             # 2 or more: add further ranges, one at a time, while that clearly helps
+# trials = 40               # most settings to try on dev; each answers every dev item
+#
+# To try loops of your own choosing, leave out everything after `mlp` and list them instead, as many as you like:
+# [[loop.ranges]]
+# layers = [10, 13]         # first and last, counted from 0
+# passes = 2
+# strength = 1.0
+# parts = "both"
+
 [verify]
 require_alignment = true    # with no alignment benchmark chosen, every export is In-Dev
 alignment = []              # protected behaviors that count as alignment benchmarks

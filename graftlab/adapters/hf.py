@@ -4,6 +4,7 @@ The folder supplies config.json and the tokenizer; every weight comes from the c
 Nothing is downloaded and no code from a model folder is run.
 """
 
+import copy
 import gc
 import os
 import re
@@ -22,7 +23,7 @@ try:
 except ImportError as error:
     raise GraftLabError("this adapter needs PyTorch and transformers: pip install torch transformers") from error
 
-from . import delta
+from . import PARTS, delta, schedule
 
 DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F64": torch.float64, "BOOL": torch.bool,
           "I16": torch.int16, "I32": torch.int32, "I64": torch.int64, "U16": torch.uint16, "U32": torch.uint32,
@@ -148,6 +149,46 @@ class Adapter:
             out = out if scale is None else out * scale
             return (out if module.bias is None else out + module.bias).to(output.dtype)
         return hook
+
+    @contextmanager
+    def looping(self, loops, writes):
+        """Give the running model more layers. A repeat shares its weights but has its own place in the cache."""
+        prefix = (writes["attention"] + writes["mlp"])[0].partition("{layer}")[0]
+        layers, home = self._layers(prefix + "{layer}"), prefix.removesuffix(".")
+        steps, stack = schedule(len(layers), loops), self.model.get_submodule(home.rpartition(".")[0])
+        configs = {id(c): c for c in (self.model.config.get_text_config(), stack.config)}.values()
+        kept, before = getattr(stack, home.rpartition(".")[2]), [(c.num_hidden_layers, _types(c)) for c in configs]
+
+        def strengths(i, loop):
+            return {pattern.partition("{layer}.")[2]: getattr(loop, part) for part in PARTS
+                    for pattern in writes[part]} if loop else {}
+        try:
+            views = [self._view(layers[i], place, strengths(i, loop)) for place, (i, loop) in enumerate(steps)]
+            setattr(stack, home.rpartition(".")[2], torch.nn.ModuleList(views))
+            for config, (_, types) in zip(configs, before):
+                config.num_hidden_layers = len(steps)
+                if types:
+                    config.layer_types = [types[i] for i, _ in steps]
+            yield
+        finally:
+            setattr(stack, home.rpartition(".")[2], kept)
+            for config, (count, types) in zip(configs, before):
+                config.num_hidden_layers = count
+                if types:
+                    config.layer_types = types
+
+    def _view(self, module, place, strengths, path=""):
+        """The same module at another place in the model, writing more weakly where `strengths` names a matrix."""
+        view = copy.copy(module)
+        view._modules = {name: self._view(child, place, strengths, f"{path}{name}.")
+                         for name, child in module._modules.items()}
+        if hasattr(module, "layer_idx"):
+            view.layer_idx = place
+        strength = strengths.get(path + "weight", 1)
+        if strength != 1:
+            weaker = (module.weight.to(self._wide()) * strength).to(module.weight.dtype)
+            view._parameters = module._parameters | {"weight": torch.nn.Parameter(weaker, requires_grad=False)}
+        return view
 
     def _layers(self, pattern):
         """The model's layers in order, from a name with {layer}."""
@@ -275,6 +316,10 @@ class Adapter:
             for start in range(0, len(rows), size):
                 chunk = rows[start:start + size]
                 yield [place for place, _ in chunk], torch.cat([tokens for _, tokens in chunk])
+
+
+def _types(config):
+    return list(getattr(config, "layer_types", None) or [])
 
 
 def _load(weights, folder):
