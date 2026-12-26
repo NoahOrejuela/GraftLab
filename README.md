@@ -80,7 +80,8 @@ was in the lessons.
 
 - **Most of the gain is training.** Switching off two neurons added 30 right answers. Teaching on 31,813 sums added the
   other 220. [Teach a skill](docs/teaching.md) has the detail.
-- **It is narrow.** This is one run on one model, for sums of up to five digits and products of up to two by three digits.
+- **It carries over, up to a point.** Longer numbers, new wordings and division also got better. Three by three digit
+  products and multi-step sums still trail the 9B, and word problems did not improve. This is one run on one model.
 - **The edited model is In-Dev.** No alignment benchmark was chosen for it.
 
 Smaller trials are written up under [direction removal](docs/direction-removal.md) and [healing](docs/healing.md).

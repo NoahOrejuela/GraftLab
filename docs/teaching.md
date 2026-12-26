@@ -31,3 +31,33 @@ them, in either order, was in the lessons or used to choose anything:
 The two neurons were found by the search that `autopilot.py` runs, with no training. Teaching used 31,813 sums and took
 about four hours. At full strength it moved general text too far (KL 0.090 against a limit of 0.05). At 40 percent it got
 the same dev score with KL 0.035, and the gate confirmed it. This is one run on one model, for sums of these sizes only.
+
+## Does it carry over?
+
+A model can match a test and still have learned only that kind of question. So the same models got 900 more problems, none
+of them in the lessons, 60 of each kind. All but the first kind have a shape the lessons never had:
+
+| Right answers, of 60 | 0.8B | Edited 0.8B | 9B |
+|---|---|---|---|
+| Same shape as the lessons, new numbers | 38 | 58 | 60 |
+| Uneven lengths, such as 19597 - 95 | 42 | 55 | 57 |
+| Addition, 6 digits | 35 | 59 | 59 |
+| Addition, 8 digits | 28 | 57 | 60 |
+| Subtraction, 6 digits | 24 | 59 | 58 |
+| Subtraction, 8 digits | 13 | 56 | 59 |
+| Multiplication, 1x4 digits | 34 | 60 | 60 |
+| Multiplication, 3x3 digits | 1 | 10 | 50 |
+| New wordings, some in Spanish | 36 | 57 | 59 |
+| One-step stories | 4 | 40 | 52 |
+| Negative answers | 55 | 60 | 60 |
+| Division | 39 | 60 | 60 |
+| One decimal place | 44 | 60 | 59 |
+| Missing number, 733 + ? = 977 | 0 | 33 | 60 |
+| Three numbers, 549 + 121 - 38 | 0 | 0 | 30 |
+| All 900 | 393 | 724 | 883 |
+
+- **It is more than memory.** Longer numbers, other wordings and division all got better without being taught.
+- **It is not the 9B's skill.** The edited model falls far behind on 3x3 digit products and on anything that takes two steps
+  in one go.
+- **It does not help with reasoning.** On 200 GSM8K word problems worked step by step, the original got 108 right and the
+  edited model 103, which is within chance.
