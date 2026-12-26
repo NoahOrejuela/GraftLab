@@ -1,11 +1,11 @@
-"""Command line: python3 -m graftlab demo | remove | teach | trial | verify"""
+"""Command line: python3 -m graftlab card | demo | remove | teach | trial | verify"""
 
 import argparse
 import json
 import sys
 from pathlib import Path
 
-from . import bench, checkpoint, config
+from . import bench, cards, checkpoint, config
 from .autopilot import run_autopilot
 from .errors import GraftLabError
 from .export import export
@@ -45,6 +45,12 @@ def main() -> int:
     check = commands.add_parser("verify", help="check a run's ledger for changed or missing records")
     check.add_argument("run", type=Path)
     check.add_argument("--head", help="the last record's hash, if you kept it")
+    card = commands.add_parser("card", help="write a model card and an operation card from a run or an operation file")
+    card.add_argument("source", help="a run folder, an operation file (JSON), or - to read one from a pipe")
+    card.add_argument("folder", type=Path, help="where to write the cards, such as the model's folder")
+    card.add_argument("--name", help="which of the run's exports to describe; the newest if left out")
+    card.add_argument("--earlier", type=Path, help="the operation file of the base model, if it was operated on before")
+    card.add_argument("--replace", action="store_true", help="overwrite cards that are already there")
     args = parser.parse_args()
     try:
         if args.command == "verify":
@@ -53,6 +59,10 @@ def main() -> int:
                 raise GraftLabError(f"there is no run in {args.run}")
             ledger = Ledger(path)
             print(f"{ledger.verify(args.head)} records intact. Head: {ledger.head()}")
+            return 0
+        if args.command == "card":
+            cards.write(args.folder, _operation(args), args.replace)
+            print(f"wrote {cards.MODEL_CARD}, {cards.OPERATION_CARD} and {cards.OPERATION} in {args.folder}")
             return 0
         if args.command in ("remove", "teach"):
             if args.command == "teach" and (args.folder / "run" / "ledger.sqlite").exists():
@@ -84,6 +94,25 @@ def main() -> int:
     except (GraftLabError, OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+
+
+def _operation(args) -> dict:
+    path = Path(args.source) / "ledger.sqlite"
+    if args.source != "-" and Path(args.source).is_dir():
+        if not path.exists():
+            raise GraftLabError(f"there is no run in {args.source}")
+        ledger = Ledger(path)
+        ledger.verify()
+        operation = cards.from_ledger(ledger, args.name)
+        ledger.close()
+    elif args.name:
+        raise GraftLabError("--name goes with a run folder; an operation file has its own name")
+    else:
+        text = sys.stdin.read() if args.source == "-" else Path(args.source).read_text(encoding="utf-8")
+        operation = cards.from_text(text)
+    if args.earlier:
+        operation = cards.with_earlier(operation, json.loads(args.earlier.read_text(encoding="utf-8")))
+    return operation
 
 
 sys.exit(main())

@@ -12,7 +12,8 @@ judged on another.
 5. **Face the gate.** The best edit is scored on held-out items. It is kept only if the lower bound of its gain, the
    protected behaviors, the drift on general text and the share of broken answers are all within their limits.
 6. **Confirm once.** An edit that passes is scored on final items, which are read a single time.
-7. **Export.** The model is written out with its report and ledger, tagged GraftLab-verified or In-Dev.
+7. **Export.** The model is written out with its [cards](operation-cards.md), report and ledger, tagged
+   GraftLab-verified or In-Dev.
 
 `python3 -m graftlab demo` runs all of this on a tiny model with no driver, apart from healing. The rules are the same when
 a person or another model decides what to try: `harness.py` is the only way in.
@@ -28,6 +29,7 @@ a person or another model decides what to try: `harness.py` is the only way in.
 | `splits.py`, `scorer.py` | Item pools with no overlap; scoring in a separate process that returns totals only |
 | `harness.py` | One run: what a driver may do, in what order, within which budgets |
 | `export.py` | Write the model out as GraftLab-verified or In-Dev |
+| `cards.py`, `operation.schema.json` | Say what was done, as one JSON file, and write the model card and operation card from it |
 | `adapters/lora.py` | Heal an edit or teach a skill: train a small adapter, and merge it at full precision |
 | `adapters/delta.py` | Run Qwen3.5's linear attention faster on a CPU |
 | `localize.py` | Rank units by the estimated effect of switching them off (needs gradients) or by how they respond |

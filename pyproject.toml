@@ -31,5 +31,8 @@ models = ["torch", "transformers"]   # to run real models
 [tool.setuptools]
 packages = ["graftlab", "graftlab.adapters"]
 
+[tool.setuptools.package-data]
+graftlab = ["operation.schema.json"]
+
 [tool.setuptools.dynamic]
 version = { attr = "graftlab.__version__" }
