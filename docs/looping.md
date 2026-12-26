@@ -41,8 +41,8 @@ If a loop helps but breaks a limit on dev, it is saved without a held-out look a
 
 ## A worked result
 
-Tried on Qwen3.5-0.8B, on a CPU, on addition, subtraction and multiplication answered with the number only. The limits were
-the ones in the example task file, with a KL budget of 0.05. **No loop has passed the gate yet.**
+Tried on Qwen3.5-0.8B, on a CPU, on addition, subtraction and multiplication answered with the number only. The KL
+budget was 0.05, as in the example task file. **No loop has passed the gate yet.**
 
 The first run tried 11 ranges of four layers at full strength, and the best three at 0.8 and 0.6:
 
