@@ -256,6 +256,13 @@ def _procedure(records: list[dict], by_id: dict[str, dict], edit: dict) -> list[
             action, details = "Rank", body | {"settings": cfg["localize"]}
             says = f"ranked the {cfg['localize']['unit_kind']} by {body['method']} and kept " \
                    f"{len(body['units'])} candidates"
+        elif kind == "search" and "loop" in cfg:
+            trials, closed = body["trials"], body.get("closed")
+            action, details = "Search", {"settings": cfg["loop"], "original": body["original"], "closed": closed}
+            says = f"tried running layers again in {_count(len(trials), 'way')}, on dev prompts"
+            if closed:
+                says += "; the base of this run is the original with the chosen layers repeated and the repeats " \
+                        "silent, which answers as the original does"
         elif kind == "search":
             settings, trials = cfg["removal"], body.get("trials", [])
             action, details = "Search", {"settings": settings, "prompts_showing_it": body["shown"]}

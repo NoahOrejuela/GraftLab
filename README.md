@@ -44,6 +44,8 @@ for hobby research, and for anyone who wants to know what an edit really did.
 - **A ledger of everything.** Each record holds the hash of the one before it, so a changed or missing one shows.
 - **Direction removal.** Take a behavior's direction out of the weights, with the method from
   [Heretic](https://github.com/p-e-w/heretic).
+- **Looped layers.** Run some of a model's layers more than once with the same weights, where a search finds that it
+  helps. It needs no training, and it undoes like any other edit.
 - **Healing.** A short LoRA or QLoRA pass wins back what an edit cost, then faces the same gate.
 - **Honest labels.** A model that has not met every required benchmark is exported with `In-Dev` in its name.
 - **Two cards per model.** A model card says what it is and how it scored. An operation card says what was done to it,
@@ -114,6 +116,7 @@ flowchart LR
 |---|---|
 | `python3 -m graftlab demo FOLDER` | Plants a fault in a tiny model, then finds and repairs it. |
 | `python3 -m graftlab trial MODEL FOLDER` | Checks that a real model runs on your machine, then damages and repairs a copy. |
+| `python3 -m graftlab loop TASK MODEL ITEMS FOLDER` | Runs some of a model's layers more than once, where that helps a task. |
 | `python3 -m graftlab remove TASK MODEL ITEMS FOLDER` | Finds and removes the direction behind a behavior. |
 | `python3 -m graftlab teach TASK MODEL ITEMS FOLDER` | Trains a model on answers you know are right, and keeps the rest as it was. |
 | `python3 -m graftlab card SOURCE FOLDER` | Writes a model card and an operation card from a run, or from a JSON file or pipe. |
@@ -128,6 +131,7 @@ flowchart LR
 | [Remove a behavior's direction](docs/direction-removal.md) | Writing the prompts, a worked result, safety |
 | [Healing an edit](docs/healing.md) | LoRA and QLoRA, a worked result |
 | [Teach a skill](docs/teaching.md) | Writing the lessons, a worked result, limits |
+| [Loop some layers](docs/looping.md) | Making a looped transformer, one loop or several, a worked result, limits |
 | [Model and operation cards](docs/operation-cards.md) | What each export says about itself, and describing work done outside a run |
 | [`task.example.toml`](task.example.toml) | Every setting, explained in place |
 

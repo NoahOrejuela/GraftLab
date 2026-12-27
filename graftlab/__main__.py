@@ -1,4 +1,4 @@
-"""Command line: python3 -m graftlab card | demo | remove | teach | trial | verify"""
+"""Command line: python3 -m graftlab card | demo | loop | remove | teach | trial | verify"""
 
 import argparse
 import json
@@ -11,6 +11,7 @@ from .errors import GraftLabError
 from .export import export
 from .harness import Run
 from .ledger import Ledger
+from .looping import run_looping
 from .removal import run_removal
 from .teaching import run_teaching
 from .trial import run_trial
@@ -23,6 +24,11 @@ def main() -> int:
     demo.add_argument("folder", type=Path, help="a new folder for the model, the run and the export")
     demo.add_argument("--kind", choices=bench.KINDS, default="planted")
     demo.add_argument("--seed", type=int, default=0)
+    loop = commands.add_parser("loop", help="run some of a model's layers more than once, where that helps a task")
+    loop.add_argument("task", type=Path, help="a task file with a [loop] section")
+    loop.add_argument("model", type=Path, help="a model folder")
+    loop.add_argument("items", type=Path, help="a folder with task.jsonl, kl.jsonl and one file per protected behavior")
+    loop.add_argument("folder", type=Path, help="a new folder for the closed loop, the run and the export")
     remove = commands.add_parser("remove", help="find and remove the direction behind a behavior")
     remove.add_argument("task", type=Path, help="a task file with a [removal] section")
     remove.add_argument("model", type=Path, help="a model folder")
@@ -52,6 +58,10 @@ def main() -> int:
     card.add_argument("--earlier", type=Path, help="the operation file of the base model, if it was operated on before")
     card.add_argument("--replace", action="store_true", help="overwrite cards that are already there")
     args = parser.parse_args()
+
+    def tell(line: str) -> None:
+        print(line, flush=True)
+
     try:
         if args.command == "verify":
             path = args.run / "ledger.sqlite"
@@ -64,22 +74,24 @@ def main() -> int:
             cards.write(args.folder, _operation(args), args.replace)
             print(f"wrote {cards.MODEL_CARD}, {cards.OPERATION_CARD} and {cards.OPERATION} in {args.folder}")
             return 0
-        if args.command in ("remove", "teach"):
-            if args.command == "teach" and (args.folder / "run" / "ledger.sqlite").exists():
-                run = Run(args.folder / "run")
+        if args.command in ("loop", "remove", "teach"):
+            going_on = args.command == "teach" and (args.folder / "run" / "ledger.sqlite").exists()
+            sources = {} if going_on else {
+                file.stem: [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines() if line]
+                for file in sorted(args.items.glob("*.jsonl"))}
+            if args.command == "loop":
+                run, result = run_looping(config.load(args.task), args.model, sources, args.folder, tell)
             else:
-                sources = {file.stem: [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines() if line]
-                           for file in sorted(args.items.glob("*.jsonl"))}
-                run = Run.create(args.folder / "run", config.load(args.task), args.model, sources)
-            action = run_removal if args.command == "remove" else run_teaching
-            result = action(run, lambda line: print(line, flush=True))
+                run = Run(args.folder / "run") if going_on else \
+                    Run.create(args.folder / "run", config.load(args.task), args.model, sources)
+                result = (run_removal if args.command == "remove" else run_teaching)(run, tell)
             print(result["end"])
             if "edit" in result:   # also when it was turned down: the tag then says so
                 print(f"exported to {export(run, args.folder / 'models', result['edit'])}")
             return 0
         if args.command == "trial":
             done = run_trial(args.model, args.folder, args.device, args.quick, args.check_only, args.seed,
-                             lambda line: print(line, flush=True))
+                             tell)
             print(f"report: {args.folder / 'report.txt'}")
             return 0 if done else 1
         args.folder.mkdir(parents=True)
