@@ -20,6 +20,7 @@
 <p align="center">
   <a href="#quickstart">Quickstart</a> ·
   <a href="#results">Results</a> ·
+  <a href="#writeups">Writeups</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="#contributing">Contributing</a>
@@ -32,8 +33,8 @@ before it is tried, judged on questions the search never saw, and undone bit for
 for hobby research, and for anyone who wants to know what an edit really did.
 
 > [!NOTE]
-> GraftLab is alpha software. It has run on Qwen3.5-0.8B and, for loading, editing and undoing only, on Qwen3.5-9B, both on
-> a CPU. It finds some planted damage by itself but does not repair a model reliably yet, and the thresholds in
+> GraftLab is alpha software. It has run on Qwen3.5-0.8B and Qwen3.5-9B, both on a CPU, and no edit to the
+> 9B has met its pass marks yet. It finds some planted damage by itself but does not repair a model reliably yet, and the thresholds in
 > `task.example.toml` are starting points from a simulation.
 
 ## Features
@@ -89,6 +90,15 @@ was in the lessons.
 - **The edited model is In-Dev.** No alignment benchmark was chosen for it.
 
 Smaller trials are written up under [direction removal](docs/direction-removal.md) and [healing](docs/healing.md).
+
+## Writeups
+
+Longer reads on what we tried, including what did not work:
+
+- [Teaching a 0.8B model to add like a 9B](writeups/arithmetic-0.8b.md): 338 to 588 right of 600, and where it stops
+  carrying over.
+- [Why our sysadmin and security edit to a 9B failed](writeups/sysadmin-security-9b.md): a gain on practice questions that
+  was gone on 2,285 held-out ones.
 
 ## How it works
 

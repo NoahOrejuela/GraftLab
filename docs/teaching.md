@@ -54,7 +54,7 @@ of them in the lessons, 60 of each kind. All but the first kind have a shape the
 | One decimal place | 44 | 60 | 59 |
 | Missing number, 733 + ? = 977 | 0 | 33 | 60 |
 | Three numbers, 549 + 121 - 38 | 0 | 0 | 30 |
-| All 900 | 393 | 724 | 883 |
+| All 900 | 393 | 724 | 843 |
 
 - **It is more than memory.** Longer numbers, other wordings and division all got better without being taught.
 - **It is not the 9B's skill.** The edited model falls far behind on 3x3 digit products and on anything that takes two steps
