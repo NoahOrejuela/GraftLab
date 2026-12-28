@@ -8,10 +8,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from graftlab import checkpoint
+from graftlab import cards, checkpoint
 from graftlab.errors import ConfigError, GraftLabError, LedgerError, Refused
-from graftlab.export import export, status
+from graftlab.export import LEDGER, companions, export, status, verify
 from graftlab.harness import Run
 from tests import stubs
 from tests.stubs import judge, scale
@@ -193,6 +194,86 @@ class Rules(RunCase):
         self.assertEqual(again.kept()["edit"], name)
         self.assertEqual(again.budget(), run.budget())
         self.assertEqual(again.final_check()["body"]["decision"], "confirmed")
+
+
+    def test_a_stop_after_the_final_scores_does_not_score_final_again(self):
+        run = self.start()
+        judge(run, scale(task=1.2))
+        with mock.patch.object(run, "_verdict", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            run.final_check()
+        again = Run(self.folder / "run")
+        self.addCleanup(again.close)
+        with mock.patch.object(again, "_score", side_effect=AssertionError("final was scored twice")):
+            self.assertEqual(again.final_check()["body"]["decision"], "confirmed")
+        self.assertEqual(len(again.ledger.find("final")), 1)
+
+    def test_a_moved_base_model_is_found_again(self):
+        run = self.start()
+        name, _ = judge(run, scale(task=1.2))
+        run.close()
+        (self.folder / "base").rename(self.folder / "elsewhere")
+        with self.assertRaisesRegex(GraftLabError, "no longer at"):
+            Run(self.folder / "run")
+        Run(self.folder / "run", base_path=self.folder / "elsewhere").close()
+        again = Run(self.folder / "run")   # it remembers
+        self.addCleanup(again.close)
+        self.assertEqual(again.final_check()["body"]["decision"], "confirmed")
+
+    def test_a_procedure_can_only_add_notes(self):
+        run = self.start()
+        before = run.budget()["generations"][0]
+        run.note("search", {"generations": 7})
+        self.assertEqual(run.budget()["generations"][0], before + 7)
+        self.refused("note", run.note, "eval", {})
+        for spent in (-5, True, 0.5):
+            self.refused("note", run.note, "search", {"generations": spent})
+
+
+class Exports(RunCase):
+    def exported(self):
+        run = self.start()
+        for name in ("pytorch_model.bin", "old.gguf", "graftlab-report.json", "LICENSE"):
+            (self.folder / "base" / name).write_text("{}")
+        judge(run, scale(task=1.2))
+        run.final_check()
+        return export(run, self.folder / "out")
+
+    def test_the_folder_holds_no_path_and_no_unedited_weights(self):
+        path = self.exported()
+        for file in path.iterdir():
+            self.assertNotIn(str(self.folder).encode(), file.read_bytes(), file.name)
+        self.assertEqual({"pytorch_model.bin", "old.gguf"} & {file.name for file in path.iterdir()}, set())
+        self.assertTrue((path / "LICENSE").exists())
+        self.assertEqual([f.name for f in companions(path)], ["LICENSE", "config.json", "tokenizer.json"])
+        self.assertEqual(companions(path / "model.safetensors"), [])
+
+    def test_an_export_is_checked_against_its_own_ledger(self):
+        path = self.exported()
+        self.assertEqual(verify(path)["body"]["status"], cards.VERIFIED)
+        weights, ledger, operation = checkpoint.load(path), path / LEDGER, path / cards.OPERATION
+        for file, change, message in (
+                (operation, lambda t: t.replace(path.name, "Better"), "operation file says"),
+                (operation, lambda t: t.replace('"ledger_head": "', '"ledger_head": "0'), "expected record"),
+                (ledger, lambda t: t.replace('"decision": "confirmed"', '"decision": "kept"'), "was changed"),
+                (ledger, lambda t: t[:-9], "unreadable")):
+            before = file.read_text()
+            self.assertNotEqual(change(before), before)
+            file.write_text(change(before))
+            with self.subTest(message), self.assertRaisesRegex(GraftLabError, message):
+                verify(path)
+            file.write_text(before)
+        checkpoint.save(weights.replace({"skill.math": weights["skill.task"]}), path / "model.safetensors")
+        with self.assertRaisesRegex(GraftLabError, "weights are not the ones"):
+            verify(path)
+
+    def test_the_command_checks_runs_and_exports(self):
+        path = self.exported()
+        for folder, code, said in ((self.folder / "run", 0, "records intact"), (path, 0, cards.VERIFIED),
+                                   (self.folder, 1, "no run and no exported model")):
+            done = subprocess.run([sys.executable, "-m", "graftlab", "verify", str(folder)], capture_output=True, text=True,
+                                  cwd=Path(__file__).parent.parent)
+            self.assertEqual(done.returncode, code, done.stderr)
+            self.assertIn(said, done.stdout + done.stderr)
 
 
 class Tampering(RunCase):

@@ -13,10 +13,9 @@ Teaching is the part that does train on bare answers: known right ones, whether 
 side it copies the untouched model on protected behaviors and general text, so that the rest of it stays where it was.
 """
 
-import gc
 import random
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy
@@ -46,12 +45,6 @@ class Trainee(hf.Adapter):
         if self.four_bit:
             _quantize(model)
         return super()._place(model)
-
-    def close(self) -> None:
-        self.model = None
-        gc.collect()
-        if self.device.type != "cpu":
-            getattr(torch, self.device.type).empty_cache()
 
     def teach(self, item: dict, text: list[int]) -> dict:
         """What a student needs to copy this model on one text."""

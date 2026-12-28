@@ -27,6 +27,10 @@ Issues = "https://github.com/NoahOrejuela/GraftLab/issues"
 
 [project.optional-dependencies]
 models = ["torch", "transformers"]   # to run real models
+qlora = ["torch", "transformers", "bitsandbytes"]   # to heal in 4-bit
+
+[project.scripts]
+graftlab = "graftlab.__main__:main"
 
 [tool.setuptools]
 packages = ["graftlab", "graftlab.adapters"]

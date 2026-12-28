@@ -3,7 +3,7 @@
 An edit that helps the task can still cost something elsewhere. Healing trains the rest of the model to win that back.
 It is off until you choose it with `heal.method` in the task file:
 
-- `"qlora"` holds the model in 4-bit while it trains. Install `bitsandbytes` for it. A run still needs room for one
+- `"qlora"` holds the model in 4-bit while it trains. Install `bitsandbytes` for it, or run `pip install ".[qlora]"` in the repository. A run still needs room for one
   full-precision copy at other times, for scoring and to learn from the base, but not on top of what training takes.
 - `"lora"` trains in full precision with nothing extra to install, and needs room for the whole model plus training.
 

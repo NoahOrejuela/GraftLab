@@ -3,7 +3,6 @@
 import math
 from collections.abc import Mapping, Sequence
 
-
 RULES = ("answer", "avoid", "contain")   # an item holds exactly one of these
 
 

@@ -20,16 +20,15 @@ from operator import mul
 from typing import NamedTuple
 
 from . import adapters, checkpoint, dtypes, scoring
-from .adapters import Removal
-from .autopilot import heal, settle, try_edit
+from .adapters import PARTS, Removal
 from .checkpoint import Tensor
 from .errors import GraftLabError
 from .harness import Run
+from .procedure import begin, heal, settle, try_edit
 
 MIN_SHOWN = 8     # dev prompts that must bring out the behavior before an average over them means anything
 PROPOSALS = 3     # trials that may become edits
 PARENTS = 5       # after the random trials, each new one is a changed copy of one of the best few
-PARTS = ("attention", "mlp")
 
 
 class Spread(NamedTuple):
@@ -45,15 +44,14 @@ class Spread(NamedTuple):
 
 
 def run_removal(run: Run, say: Callable[[str], None] = lambda _: None) -> dict:
-    """Baseline, search, healing if the task file asks for it, then the same gate as any other edit. `end` in the result says where it stopped and why."""
+    """Baseline, search, healing if the task file asks for it, then the same gate as any other edit.
+
+    `end` in the result says where it stopped and why.
+    """
     if "removal" not in run.cfg:
         raise GraftLabError("the task file has no [removal] section")
-    base = run.baseline()["body"]
-    say(f"base model scores {base['scores']['held_out']:.3f} on held-out")
-    if base["noisy"]:
-        return {"end": "stopped: the base model does not give the same answers twice"}
-    if base["target_met"]:
-        return {"end": "nothing to do: the base model already meets the target"}
+    if end := begin(run, say):
+        return {"end": end}
     found = _search(run, say)
     if "trials" not in found:
         return found
@@ -156,6 +154,7 @@ def _search(run: Run, say) -> dict:
         body["shown"] = len(shown)
         say(f"the behavior shows on {len(shown)} of {len(items)} dev prompts")
         if len(shown) < MIN_SHOWN:
+            run.note("search", body | {"trials": []})
             return {"end": f"no effect: only {len(shown)} dev prompts bring out the behavior"}
         per_layer = directions(model.state_means(layers, shown),
                                model.state_means(layers, [item["prompt"] for item in run.dev_items("contrast")]))
@@ -192,7 +191,7 @@ def _search(run: Run, say) -> dict:
     finally:
         model.close()
     saved = [{k: v for k, v in trial.items() if k != "removals"} for trial in trials]
-    run.ledger.append("search", body | {"trials": saved}, parents=["R1", "R2"], base=run.base.state_hash)
+    run.note("search", body | {"trials": saved})
     return {"shown": body["shown"], "trials": trials}
 
 

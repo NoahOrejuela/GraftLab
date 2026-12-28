@@ -14,6 +14,7 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from .. import adapters
 from ..errors import GraftLabError
 
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")   # repeatable matrix products; read when CUDA starts
@@ -44,7 +45,7 @@ def describe(device: str) -> dict[str, str]:
     return found
 
 
-class Adapter:
+class Adapter(adapters.Adapter):
     def __init__(self, weights, folder=None, settings=None):
         if folder is None or not (folder / "config.json").exists():
             raise GraftLabError("a transformers model needs a folder with config.json, weights and tokenizer")

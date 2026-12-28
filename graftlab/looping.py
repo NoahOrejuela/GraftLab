@@ -18,10 +18,11 @@ from typing import NamedTuple
 
 from . import adapters, cards, checkpoint, config, scoring, splits, stats
 from .adapters import Loop, schedule
-from .autopilot import settle, try_edit
 from .checkpoint import Tensor, Weights
 from .errors import GraftLabError
+from .export import companions
 from .harness import Run
+from .procedure import begin, settle, try_edit
 
 REFINED = 3   # ranges per round that are also tried at the lower strengths
 CHECKED = 8   # prompts on which a closed loop has to match the original
@@ -78,14 +79,11 @@ def save_closed(base_path: Path, base: Weights, loops: Sequence[Loop], cfg: dict
     source, count = checkpoint.folder_of(base_path), layers(base, cfg["loop"])
     weights, openings = close(base, loops, cfg["loop"])
     folder.mkdir(parents=True)
-    if base_path.is_dir():
-        for file in base_path.iterdir():
-            if file.is_file() and not file.name.endswith((".safetensors", ".index.json")) and \
-                    file.name not in (cards.MODEL_CARD, cards.OPERATION_CARD, cards.OPERATION):
-                shutil.copy2(file, folder / file.name)
-        if (folder / "config.json").exists():
-            changed = _deepen(json.loads((folder / "config.json").read_text(encoding="utf-8")), count, loops)
-            (folder / "config.json").write_text(json.dumps(changed, indent=2) + "\n", encoding="utf-8")
+    for file in companions(base_path):
+        shutil.copy2(file, folder / file.name)
+    if (folder / "config.json").exists():
+        changed = _deepen(json.loads((folder / "config.json").read_text(encoding="utf-8")), count, loops)
+        (folder / "config.json").write_text(json.dumps(changed, indent=2) + "\n", encoding="utf-8")
     checkpoint.save(weights, folder / "model.safetensors")
     said = describe(loops, strengths=False)
     operation = cards.from_text(json.dumps({
@@ -138,8 +136,7 @@ def run_looping(cfg: dict, base_path: str | Path, sources: dict[str, list[dict]]
         say("the closed loop answers as the original does")
     run = Run.create(folder / "run", cfg, folder / "closed" if best else base_path, sources)
     try:
-        run.ledger.append("search", body | {"trials": [_saved(t) for t in body["trials"]], "original": base.state_hash},
-                          parents=["R1", "R2"], base=run.base.state_hash)
+        run.note("search", body | {"trials": [_saved(t) for t in body["trials"]], "original": base.state_hash})
         return run, {"trials": body["trials"]} | _judge(run, best, openings, body["end"], say)
     except BaseException:
         run.close()
@@ -149,12 +146,8 @@ def run_looping(cfg: dict, base_path: str | Path, sources: dict[str, list[dict]]
 def _judge(run: Run, best: dict | None, openings: list[Opening], end: str, say) -> dict:
     if not best:
         return {"end": end}
-    base = run.baseline()["body"]
-    say(f"base model scores {base['scores']['held_out']:.3f} on held-out")
-    if base["noisy"]:
-        return {"end": "stopped: the base model does not give the same answers twice"}
-    if base["target_met"]:
-        return {"end": "nothing to do: the base model already meets the target"}
+    if end := begin(run, say):
+        return {"end": end}
     ops = [{"op": "delta", "tensor": o.tensor, "delta": run.artifacts.add(o.value), "strength": o.strength}
            for o in openings]
     row = try_edit(run, ops, f"open the loop: {describe(best['loops'])}")

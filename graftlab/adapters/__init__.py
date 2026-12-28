@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from importlib import import_module
 from pathlib import Path
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, NoReturn
 
 from ..checkpoint import Weights
 from ..edits import UnitRule
@@ -47,19 +47,27 @@ def schedule(layers: int, loops: Sequence[Loop]) -> list[tuple[int, Loop | None]
     return steps + [(i, None) for i in range(at, layers)]
 
 
-class Adapter(Protocol):
-    def __init__(self, weights: Weights, folder: Path | None, settings: dict):
-        """`folder` holds the model's config and tokenizer; `settings` is the task file's eval section."""
+class Adapter:
+    """What every adapter offers. `answers` and `logprobs` are enough to score a model; the rest is for searching.
+
+    It is made from the weights, the folder that holds the model's config and tokenizer, and the task file's eval section.
+    """
+
+    def __init__(self, weights: Weights, folder: Path | None = None, settings: dict | None = None):
+        raise NotImplementedError
 
     def answers(self, prompts: Sequence[str]) -> list[str]:
         """Greedy completions, one per prompt."""
+        self._lacks("answers")
 
     def logprobs(self, prompts: Sequence[str]) -> Iterable[Sequence[float]]:
         """Next-token log probabilities, one list per prompt."""
+        self._lacks("logprobs")
 
     def unit_sums(self, rule: UnitRule, prompts: Sequence[str],
                   groups: Sequence[Sequence[int]]) -> tuple[list[Unit], list[Sequence[float]]]:
         """The units, and for each group of prompt positions every unit's activation added up over that group."""
+        self._lacks("unit_sums")
 
     def unit_effects(self, rule: UnitRule, items: Sequence[dict],
                      weights: Sequence[Sequence[float]]) -> tuple[list[Unit], list[Sequence[float]]]:
@@ -67,19 +75,26 @@ class Adapter(Protocol):
 
         An effect is the estimated fall in the loss on the item's right answer if the unit were switched off.
         """
+        self._lacks("unit_effects")
 
     def state_means(self, layers: str, prompts: Sequence[str]) -> list[Sequence[float]]:
         """What each layer hands on at a prompt's last token, averaged over the prompts. `layers` holds {layer}."""
+        self._lacks("state_means")
 
     def removing(self, removals: Sequence[Removal]) -> AbstractContextManager[None]:
         """While open, the model answers as if these directions had been removed. The weights stay as they are."""
+        self._lacks("removing")
 
     def looping(self, loops: Sequence[Loop], writes: Mapping[str, Sequence[str]]) -> AbstractContextManager[None]:
         """While open, the model runs these layers again. `writes` names, for each of PARTS, the matrices that part
         writes through, with {layer}."""
+        self._lacks("looping")
 
     def close(self) -> None:
         """Give back the memory, on the GPU too. The scorer is another process and needs room for its own copy."""
+
+    def _lacks(self, name: str) -> NoReturn:
+        raise GraftLabError(f"the {type(self).__module__.rpartition('.')[2]} adapter has no {name}, which this step needs")
 
 
 def get(name: str, weights: Weights, folder: Path | None, settings: dict) -> Adapter:

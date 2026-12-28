@@ -1,10 +1,11 @@
+import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
 from graftlab.errors import LedgerError
-from graftlab.ledger import Ledger
+from graftlab.ledger import Ledger, verify_copy
 
 
 class LedgerTests(unittest.TestCase):
@@ -69,6 +70,28 @@ class LedgerTests(unittest.TestCase):
             with self.assertRaises(LedgerError):
                 self.ledger.get(bad)
         self.assertEqual(self.ledger.verify(), 5)
+
+    def test_records_written_together_are_all_there_or_none(self):
+        with self.assertRaises(KeyboardInterrupt), self.ledger.together():
+            self.ledger.append("heal", {})
+            raise KeyboardInterrupt
+        self.assertEqual(self.ledger.verify(), 5)
+        with self.ledger.together():
+            self.ledger.append("heal", {})
+            self.ledger.append("edit", {}, parents=["R6"])
+        self.assertEqual(self.ledger.verify(), 7)
+
+    def test_a_copy_can_be_checked_without_the_database(self):
+        copy = json.loads(json.dumps(self.ledger.all()))
+        self.assertEqual(verify_copy(copy, self.ledger.head()), 5)
+        for key in ("id", "kind", "time", "parents", "base", "edit", "env", "body", "hash"):
+            changed = json.loads(json.dumps(copy))
+            changed[2][key] = {"x": 1} if key in ("env", "body") else "R9"
+            with self.subTest(key), self.assertRaises(LedgerError):
+                verify_copy(changed, self.ledger.head())
+        for bad in ([], copy[1:], copy[:-1], [None], [{}]):
+            with self.assertRaises(LedgerError):
+                verify_copy(bad, self.ledger.head())
 
 
 if __name__ == "__main__":

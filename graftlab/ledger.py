@@ -7,6 +7,8 @@ else and pass it to `verify`.
 
 import json
 import sqlite3
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -36,11 +38,24 @@ class Ledger:
     def close(self) -> None:
         self._db.close()
 
+    @contextmanager
+    def together(self) -> Iterator[None]:
+        """Records appended inside are written all at once or, if anything fails or the process dies, not at all."""
+        if self._db.in_transaction:
+            yield
+            return
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+
     def append(self, kind: str, body: dict, *, parents: list[str] = (), base: str | None = None,
                edit: str | None = None, env: dict | None = None) -> dict:
         """Add one record and return it. Parents must already exist."""
-        self._db.execute("BEGIN IMMEDIATE")
-        try:
+        with self.together():
             last = self._db.execute("SELECT seq, hash FROM records ORDER BY seq DESC LIMIT 1").fetchone()
             seq, prev = (last["seq"] + 1, last["hash"]) if last else (1, GENESIS)
             for parent in parents:
@@ -52,10 +67,6 @@ class Ledger:
             row["hash"] = canonical.digest(row)
             self._db.execute(f"INSERT INTO records ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
                              tuple(row.values()))
-            self._db.execute("COMMIT")
-        except BaseException:
-            self._db.execute("ROLLBACK")
-            raise
         return self.get(f"R{seq}")
 
     def get(self, record_id: str) -> dict:
@@ -79,16 +90,34 @@ class Ledger:
 
     def verify(self, expected_head: str | None = None) -> int:
         """Check every record against its hash and its neighbor. Returns how many were checked."""
-        prev, count = GENESIS, 0
-        for count, row in enumerate(self._db.execute("SELECT * FROM records ORDER BY seq"), 1):
-            if row["seq"] != count or row["prev"] != prev:
-                raise LedgerError(f"the chain breaks at R{row['seq']}: a record was removed, added or moved")
-            if canonical.digest({k: row[k] for k in FIELDS}) != row["hash"]:
-                raise LedgerError(f"R{count} was changed after it was written")
-            prev = row["hash"]
-        if expected_head is not None and prev != expected_head:
-            raise LedgerError("the ledger does not end at the expected record")
-        return count
+        return _check_chain(self._db.execute("SELECT * FROM records ORDER BY seq"), expected_head)
+
+
+def verify_copy(records: list[dict], expected_head: str | None = None) -> int:
+    """The same check on records as `all` returns them, such as the copy that travels with an exported model."""
+    def rows():
+        prev = GENESIS
+        for r in records:
+            yield {"seq": _number(r["id"]), "prev": prev, **{k: r[k] for k in ("kind", "time", "base", "edit", "hash")},
+                   **{k: canonical.dumps(r[k]) for k in ("parents", "env", "body")}}
+            prev = r["hash"]
+    try:
+        return _check_chain(rows(), expected_head)
+    except (KeyError, TypeError, ValueError) as error:
+        raise LedgerError(f"the copy of the ledger is not readable: {type(error).__name__} {error}") from None
+
+
+def _check_chain(rows: Iterable[Mapping], expected_head: str | None) -> int:
+    prev, count = GENESIS, 0
+    for count, row in enumerate(rows, 1):
+        if row["seq"] != count or row["prev"] != prev:
+            raise LedgerError(f"the chain breaks at R{row['seq']}: a record was removed, added or moved")
+        if canonical.digest({k: row[k] for k in FIELDS}) != row["hash"]:
+            raise LedgerError(f"R{count} was changed after it was written")
+        prev = row["hash"]
+    if expected_head is not None and prev != expected_head:
+        raise LedgerError("the ledger does not end at the expected record")
+    return count
 
 
 def _number(record_id: str) -> int:
