@@ -5,10 +5,11 @@ difficulty between 0 and 1, and the model is right when difficulty is below its 
 answers and skill.drift moves the next-token distribution.
 """
 
+from .. import adapters
 from ..scoring import log_softmax
 
 
-class Adapter:
+class Adapter(adapters.Adapter):
     def __init__(self, weights, folder=None, settings=None):
         self.skill = {name.removeprefix("skill."): t.values()[0] for name, t in weights.items()}
 
@@ -22,18 +23,3 @@ class Adapter:
 
     def logprobs(self, prompts):
         return [log_softmax([self.skill["drift"], 0.0]) for _ in prompts]
-
-    def state_means(self, layers, prompts):
-        raise NotImplementedError("the stub has no layers")
-
-    def removing(self, removals):
-        raise NotImplementedError("the stub has no layers")
-
-    def close(self):
-        pass
-
-    def unit_effects(self, rule, items, weights):
-        raise NotImplementedError("the stub has no units")
-
-    def unit_sums(self, rule, prompts, groups):
-        raise NotImplementedError("the stub has no units")

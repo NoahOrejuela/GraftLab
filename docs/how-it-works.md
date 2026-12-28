@@ -18,6 +18,19 @@ judged on another.
 `python3 -m graftlab demo` runs all of this on a tiny model with no driver, apart from healing. The rules are the same when
 a person or another model decides what to try: `harness.py` is the only way in.
 
+## How the parts fit together
+
+Each layer uses only the ones below it:
+
+1. **Command line** (`__main__.py`) picks a procedure and exports what it leaves.
+2. **Procedures** (`autopilot.py`, `removal.py`, `looping.py`, `teaching.py`) are ways to search for an edit. They share
+   their steps in `procedure.py`. A new way to search is a new procedure, and the gate does not change for it.
+3. **The run** (`harness.py`) holds the rules, the budgets and the order of steps. It makes every record a verdict rests
+   on; a procedure can only add notes on how it searched.
+4. **The parts** (`edits.py`, `gate.py`, `stats.py`, `ledger.py`, `splits.py`, `scorer.py`, `checkpoint.py`) know nothing
+   of runs. The scorer works in a process of its own.
+5. **Adapters** (`adapters/`) run a model. `answers` and `logprobs` are enough to score one; the rest is for searching.
+
 ## What each file does
 
 | File | Job |
@@ -28,11 +41,12 @@ a person or another model decides what to try: `harness.py` is the only way in.
 | `stats.py`, `gate.py` | Paired lower bounds and the accept rule |
 | `splits.py`, `scorer.py` | Item pools with no overlap; scoring in a separate process that returns totals only |
 | `harness.py` | One run: what a driver may do, in what order, within which budgets |
-| `export.py` | Write the model out as GraftLab-verified or In-Dev |
+| `export.py` | Write the model out as GraftLab-verified or In-Dev, and check an exported model |
 | `cards.py`, `operation.schema.json` | Say what was done, as one JSON file, and write the model card and operation card from it |
 | `adapters/lora.py` | Heal an edit or teach a skill: train a small adapter, and merge it at full precision |
 | `adapters/delta.py` | Run Qwen3.5's linear attention faster on a CPU |
 | `localize.py` | Rank units by the estimated effect of switching them off (needs gradients) or by how they respond |
+| `procedure.py` | The steps the procedures share: begin, try an edit, heal it, take it through the gate |
 | `autopilot.py` | Run the loop with no driver model |
 | `removal.py` | Find a behavior's direction, search for how much of it to remove and where, and propose the best |
 | `looping.py` | Repeat layers without changing an answer, search for the loop that helps, and open it as an edit |
@@ -41,6 +55,14 @@ a person or another model decides what to try: `harness.py` is the only way in.
 | `trial.py` | Try a real model, damage a copy, repair it, and write a report |
 
 ## Guarantees and limits
+
+- **A stopped run goes on where it was.** A step that makes an edit is recorded together with the edit, or not at all, and
+  final items are scored once even if the run stops before the verdict. If the base model was moved, give its new place:
+  `Run(folder, base_path=...)`.
+- **An export can be checked by whoever receives it.** `graftlab verify MODEL_FOLDER` compares the weights, the name and
+  the status with the ledger that came with them. It cannot tell who wrote that ledger.
+- **An export does not say where your files are.** The run keeps the base model's path in `base.json`, outside the
+  ledger. Runs started before this change have it in their first record, and so in their exports.
 
 - **Undo is bit for bit, healed or not.** Reverting restores the earlier weights and hashes every byte to prove it.
   Healed tensors are stored whole, by hash, so a healed model is rebuilt without training again.

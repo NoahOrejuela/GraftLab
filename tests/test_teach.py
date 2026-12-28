@@ -65,6 +65,20 @@ class Rules(RunCase):
         self.assertEqual(run_teaching(run)["end"], "confirmed")   # asking again trains nothing
         self.assertEqual(self.teacher.teach.call_count, 1)
 
+    def test_a_stop_between_teaching_and_its_edit_leaves_a_run_that_goes_on(self):
+        run = self.begin({"skill.task": number(0.7)})
+        append = run.ledger.append
+
+        def stop(kind, *args, **more):
+            if kind == "edit":
+                raise KeyboardInterrupt
+            return append(kind, *args, **more)
+
+        with mock.patch.object(run.ledger, "append", stop), self.assertRaises(KeyboardInterrupt):
+            run_teaching(run)
+        self.assertEqual(run.ledger.find("teach"), [])
+        self.assertEqual(run_teaching(run)["end"], "confirmed")
+
     def test_no_lesson_is_also_a_scored_item(self):
         run = self.begin({})
         self.assertEqual(run_teaching(run)["end"], "no effect: teaching did not lower the loss on held-back lessons")

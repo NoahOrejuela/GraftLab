@@ -10,6 +10,23 @@ from pathlib import Path
 from . import cards, checkpoint, edits
 from .errors import GraftLabError, Refused
 from .harness import Run
+from .ledger import verify_copy
+
+REPORT, LEDGER = "graftlab-report.json", "graftlab-ledger.json"
+WEIGHTS = (".safetensors", ".index.json", ".bin", ".pt", ".pth", ".ckpt", ".h5", ".msgpack", ".gguf", ".onnx", ".partial")
+OWN = {name.lower() for name in (cards.MODEL_CARD, cards.OPERATION_CARD, cards.OPERATION, REPORT, LEDGER)}
+
+
+def companions(model: Path) -> list[Path]:
+    """The files a copy of a model folder needs besides weights: config, tokenizer, license.
+
+    Weights in other formats stay behind, since they would still be the unedited model. So do cards and reports, which
+    describe the model they came with.
+    """
+    if not model.is_dir():
+        return []
+    return [file for file in sorted(model.iterdir())
+            if file.is_file() and not file.name.lower().endswith(WEIGHTS) and file.name.lower() not in OWN]
 
 
 def status(run: Run, edit_id: str) -> dict:
@@ -70,15 +87,13 @@ def export(run: Run, folder: str | Path, edit_id: str | None = None) -> Path:
     shutil.rmtree(partial, ignore_errors=True)
     partial.mkdir()
     settings = {}
-    if run.base_path.is_dir():
-        for file in run.base_path.iterdir():
-            if file.name == "config.json":
-                settings = json.loads(file.read_text())
-            elif file.is_file() and not file.name.endswith((".safetensors", ".index.json")) and \
-                    file.name.lower() != "readme.md":
-                shutil.copy2(file, partial / file.name)
+    for file in companions(run.base_path):
+        if file.name == "config.json":
+            settings = json.loads(file.read_text(encoding="utf-8"))
+        else:
+            shutil.copy2(file, partial / file.name)
     label = cards.VERIFIED if found["verified"] else cards.TAG
-    checkpoint.save(weights, partial / "model.safetensors", {"name": name, "graftlab_status": label})
+    checkpoint.save(weights, partial / "model.safetensors", {"format": "pt", "name": name, "graftlab_status": label})
     want = edit["body"]["check"]["state_hash"]
     if checkpoint.load(partial / "model.safetensors").rehash() != want:
         raise GraftLabError("the exported file does not match the scored model")
@@ -86,13 +101,37 @@ def export(run: Run, folder: str | Path, edit_id: str | None = None) -> Path:
                       "ops": edit["body"]["ops"], "scores": _scores(run, edit_id), "ledger_head": run.ledger.head()}
     record = run.ledger.append("export", report, edit=edit_id, base=edit["base"], parents=[edit["id"]])
     settings |= {"_name_or_path": name, "graftlab": {"name": name, "status": label, "record": record["id"]}}
-    for file, content in (("config.json", settings), ("graftlab-report.json", report),
-                          ("graftlab-ledger.json", run.ledger.all())):
-        (partial / file).write_text(json.dumps(content, indent=2) + "\n")
+    for file, content in (("config.json", settings), (REPORT, report), (LEDGER, run.ledger.all())):
+        (partial / file).write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
     operation = cards.from_ledger(run.ledger, name)
     cards.write(partial, cards.with_base_folder(operation, checkpoint.folder_of(run.base_path)), replace=True)
     partial.rename(folder / name)
     return folder / name
+
+
+def verify(folder: str | Path) -> dict:
+    """Check an exported model against the ledger that came with it, and return its export record.
+
+    It proves that the weights, the name and the status are the ones the ledger states, and that no record was changed. It
+    cannot prove who wrote the ledger: someone could make up a whole one.
+    """
+    folder = Path(folder)
+    try:
+        records, operation = (json.loads((folder / file).read_text(encoding="utf-8")) for file in (LEDGER, cards.OPERATION))
+    except ValueError as error:
+        raise GraftLabError(f"{folder}: unreadable ledger or operation file ({error})") from None
+    cards.check(operation)
+    verify_copy(records, operation.get("evidence", {}).get("ledger_head", ""))
+    last = records[-1]
+    if last["kind"] != "export":
+        raise GraftLabError("the ledger does not end with this model's export")
+    said = last["body"]
+    if (operation["name"], operation.get("status")) != (said["name"], said["status"]):
+        raise GraftLabError(f"the operation file says {operation['name']}, {operation.get('status')}; the ledger says "
+                            f"{said['name']}, {said['status']}")
+    if checkpoint.load(folder).rehash() != said["state_hash"]:
+        raise GraftLabError("the weights are not the ones the ledger describes")
+    return last
 
 
 def _scores(run: Run, edit_id: str) -> list[dict]:

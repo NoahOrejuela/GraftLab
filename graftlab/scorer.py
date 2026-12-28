@@ -11,6 +11,7 @@ import subprocess
 import sys
 import traceback
 from array import array
+from importlib import metadata
 from pathlib import Path
 
 from . import __version__, adapters, canonical, checkpoint, edits, scoring, splits
@@ -55,7 +56,6 @@ class Scorer:
         separate = self.user is not None and self.user != os.getuid()
         return answer | {"env": answer["env"] | {"isolated": separate}}
 
-
     def _env(self) -> dict[str, str]:
         """Little of the caller's environment, and no network use by model libraries."""
         kept = {name: os.environ[name] for name in PASSED_ON if name in os.environ}
@@ -87,7 +87,9 @@ def _score(request: dict) -> dict:
     prompts = {pool: [item["prompt"] for item in splits.read(folder, pool, sha)] for pool, sha in request["kl"].items()}
 
     # One model at a time: everything the base must answer first, then the edited model, so memory holds one copy.
-    cache = {pool: folder / "cache" / f"{canonical.digest([request['base_hash'], settings, pool, sha])}.json"
+    # An answer of the base holds only for the library versions that gave it: a run may go on after an upgrade.
+    setup = [request["base_hash"], settings, __version__, _installed()]
+    cache = {pool: folder / "cache" / f"{canonical.digest([*setup, pool, sha])}.json"
              for pool, sha in request["pools"].items()}
     fresh = [pool for pool in items if not cache[pool].exists()]
     generations = sum(len(items[pool]) for pool in [*items, *fresh])
@@ -118,6 +120,16 @@ def _score(request: dict) -> dict:
     return {"state_hash": edited.state_hash, "pools": results, "kl": divergence, "generations": generations,
             "env": {"python": sys.version.split()[0], "platform": sys.platform, "graftlab": __version__,
                     **settings, **_libraries()}}
+
+
+def _installed() -> dict:
+    found = {}
+    for name in ("torch", "transformers"):
+        try:
+            found[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            pass
+    return found
 
 
 def _libraries() -> dict:

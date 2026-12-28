@@ -10,7 +10,6 @@ import platform
 import random
 import re
 import shutil
-import sys
 import time
 import traceback
 from collections.abc import Callable
@@ -22,6 +21,7 @@ from .autopilot import run_autopilot
 from .checkpoint import Tensor, Weights
 from .edits import Artifacts, UnitRule
 from .errors import GraftLabError
+from .export import companions
 from .harness import Run
 
 RULES = ("model.language_model.layers.{layer}.mlp.down_proj.weight", "model.layers.{layer}.mlp.down_proj.weight")
@@ -183,9 +183,8 @@ def _repair(source: Path, folder: Path, weights: Weights, rule: UnitRule, settin
         raise GraftLabError("the damage never cost enough answers to repair")
 
     base.mkdir()
-    for file in source.iterdir():
-        if file.is_file() and file.suffix not in (".safetensors", ".md") and "index" not in file.name:
-            shutil.copyfile(file, base / file.name)
+    for file in companions(source):
+        shutil.copyfile(file, base / file.name)
     checkpoint.save(damaged, base / "model.safetensors", {"format": "pt"})
     run = Run.create(folder / "run", _task(rule, settings, size, seed), base, {
         "task": questions("task", size["dev"] + 2 * size["test"], seed + 2),

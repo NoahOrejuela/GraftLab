@@ -4,6 +4,7 @@ Everything the run knows is in its ledger, so a run can be closed and opened aga
 number the caller supplies: scores come from the scorer, thresholds from the task record, verdicts from the gate.
 """
 
+import json
 import math
 from collections.abc import Callable
 from fnmatch import fnmatchcase
@@ -17,31 +18,41 @@ from .ledger import Ledger
 from .scorer import Scorer
 
 REPORT = "Go to the final check or the export."
+BASE = "base.json"   # where the base model is on this machine; the ledger travels with exports, so it is not told
+NOTES = ("ranking", "search")   # what a procedure may add to the ledger by itself; every other record is made here
 
 
 class Run:
-    def __init__(self, folder: str | Path, scorer_user: int | None = None):
-        """Open an existing run."""
+    def __init__(self, folder: str | Path, scorer_user: int | None = None, base_path: str | Path | None = None):
+        """Open an existing run. Give `base_path` if the base model was moved since; its weights must be the same."""
         self.folder = Path(folder)
         if not (self.folder / "ledger.sqlite").exists():
             raise GraftLabError(f"there is no run in {self.folder}")
         self.ledger = Ledger(self.folder / "ledger.sqlite")
         try:
-            self._load(scorer_user)
+            self._load(scorer_user, base_path)
         except BaseException:
             self.ledger.close()
             raise
 
-    def _load(self, scorer_user: int | None) -> None:
+    def _load(self, scorer_user: int | None, base_path: str | Path | None) -> None:
         self.ledger.verify()
         self.task_record = self.ledger.get("R1")
         self.cfg = self.task_record["body"]["config"]
         self.units = config.unit_rules(self.cfg)
         self.artifacts = Artifacts(self.folder / "artifacts")
-        self.base_path = Path(self.task_record["body"]["base_path"])
+        note = self.folder / BASE
+        known = json.loads(note.read_text(encoding="utf-8")) if note.exists() else self.task_record["body"]   # older runs
+        if not (base_path or known.get("base_path")):
+            raise GraftLabError(f"{note} is missing, so say where the base model is")
+        self.base_path = Path(base_path or known["base_path"]).resolve()
+        if not self.base_path.exists():
+            raise GraftLabError(f"the base model is no longer at {self.base_path}; open the run with its new place, base_path")
         self.base: Weights = checkpoint.load(self.base_path)
         if self.base.state_hash != self.task_record["base"]:
             raise GraftLabError("the base model file is not the one this run started from")
+        if base_path:
+            _write_base(self.folder, self.base_path)
         self._pools = self.ledger.get("R2")["body"]["pools"]
         self._scorer = Scorer(self.folder / "scorer", scorer_user)
 
@@ -60,10 +71,11 @@ class Run:
             if splits.may_read(name):
                 (folder / "dev" / f"{name}.jsonl").write_bytes(splits.encode(items))
         Scorer(folder / "scorer", scorer_user).install(pools)
+        _write_base(folder, Path(base_path).resolve())
         ledger = Ledger(folder / "ledger.sqlite")
-        ledger.append("task", {"config": cfg, "base_path": str(Path(base_path).resolve()),
-                               "parameters": base.parameters}, base=base.state_hash)
-        ledger.append("splits", record, parents=["R1"], base=base.state_hash)
+        with ledger.together():
+            ledger.append("task", {"config": cfg, "parameters": base.parameters}, base=base.state_hash)
+            ledger.append("splits", record, parents=["R1"], base=base.state_hash)
         ledger.close()
         return cls(folder, scorer_user)
 
@@ -106,6 +118,15 @@ class Run:
                 "generations_before_wrap_up": limits["max_generations"] * (1 - limits["wrap_up_at"]) - used}
 
     # What the driver can do, in the order a run does it
+
+    def note(self, kind: str, body: dict) -> dict:
+        """Record how a procedure looked for its edit. No rule reads a note, except that its generations are counted."""
+        if kind not in NOTES:
+            raise Refused("note", f"A note is one of {', '.join(NOTES)}, not {kind}.")
+        spent = body.get("generations", 0)
+        if type(spent) is not int or spent < 0:
+            raise Refused("note", "The generations spent must be a whole number, zero or more.")
+        return self.ledger.append(kind, body, parents=["R1", "R2"], base=self.base.state_hash)
 
     def baseline(self) -> dict:
         """Score the base model twice. Any answer that flips is noise from the setup, not from an edit."""
@@ -157,7 +178,7 @@ class Run:
         self._need_edits()
         pools = ["dev", *self._behavior_pools("dev"), "kl.dev"]
         self._afford(config.heal_cost(self.cfg))
-        ops, shielded = edit["body"]["ops"], self.cfg["scope"]["protected_tensors"]
+        ops = edit["body"]["ops"]
         edited = edits.build(self.base, ops, self.units, self.artifacts)
         names = [name for name in self._trainable(settings["targets"]) if edited[name].digest == self.base[name].digest]
         if not names:
@@ -167,18 +188,9 @@ class Run:
             self.base, edited, checkpoint.folder_of(self.base_path), self.cfg["eval"], settings, names,
             self.cfg["pools"]["seed"], self.dev_items(),
             [item for pool in self._behavior_pools("dev") for item in self.dev_items(pool)], self.dev_items("kl.dev"))
-        healed = check = None
-        if tensors:   # the cap on changed weights is for surgery; heal.targets says what healing may reach
-            ops = [*ops, *({"op": "replace", "tensor": name, "before": "sha256:" + edited[name].digest,
-                            "value": self.artifacts.add(t)} for name, t in tensors.items())]
-            healed, check = edits.edit_id(ops), edits.check(self.base, ops, self.units, self.artifacts, shielded)[0]
-        record = self.ledger.append("heal", report | {"method": settings["method"], "trained_on": pools,
-                                                      "healed": healed}, edit=edit_id, parents=[edit["id"]],
-                                    base=self.base.state_hash, env=healer.libraries())
-        if healed:
-            self.ledger.append("edit", {"ops": ops, "rationale": f"{edit_id}, healed", "check": check}, edit=healed,
-                               parents=["R1", record["id"]], base=self.base.state_hash)
-        return record
+        ops = None if not tensors else [*ops, *self._replacements(edited, tensors)]
+        return self._made("heal", "healed", ops, f"{edit_id}, healed", [edit["id"]],
+                          report | {"method": settings["method"], "trained_on": pools}, edit_id, healer.libraries())
 
     def teach(self, say: Callable[[str], None] = lambda _: None) -> dict:
         """Train the base model on the lessons, and copy the base on everything else it should keep doing.
@@ -194,7 +206,7 @@ class Run:
         self._need("baseline", self.ledger.find("baseline"), "Score the base model first.")
         self._need_edits()
         self._afford(config.teach_cost(self.cfg))
-        settings, shielded = self.cfg["teach"], self.cfg["scope"]["protected_tensors"]
+        settings = self.cfg["teach"]
         names = self._trainable(settings["targets"])
         if not names:
             raise Refused("teach", "teach.targets matches no tensor that teaching may train.")
@@ -203,17 +215,10 @@ class Run:
             self.base, checkpoint.folder_of(self.base_path), self.cfg["eval"], settings, names, self.cfg["pools"]["seed"],
             self.dev_items("lessons"), [item for pool in self._behavior_pools("dev") for item in self.dev_items(pool)],
             self.dev_items("kl.dev"), saved, say)
-        taught = check = None
-        if tensors:
-            ops = [{"op": "replace", "tensor": name, "before": "sha256:" + self.base[name].digest,
-                    "value": self.artifacts.add(t)} for name, t in tensors.items()]
-            taught, check = edits.edit_id(ops), edits.check(self.base, ops, self.units, self.artifacts, shielded)[0]
-        record = self.ledger.append("teach", report | {"trained_on": ["lessons", *self._behavior_pools("dev"), "kl.dev"],
-                                                       "taught": taught}, parents=["R1", "R2"],
-                                    base=self.base.state_hash, env=teacher.libraries())
-        if taught:
-            self.ledger.append("edit", {"ops": ops, "rationale": "taught from lessons", "check": check}, edit=taught,
-                               parents=["R1", record["id"]], base=self.base.state_hash)
+        ops = self._replacements(self.base, tensors) if tensors else None
+        record = self._made("teach", "taught", ops, "taught from lessons", ["R1", "R2"],
+                            report | {"trained_on": ["lessons", *self._behavior_pools("dev"), "kl.dev"]},
+                            env=teacher.libraries())
         saved.unlink(missing_ok=True)
         return record
 
@@ -231,13 +236,8 @@ class Run:
         teacher = adapters.healer(self.cfg["eval"]["adapter"])
         ops = [op | {"value": self.artifacts.add(teacher.blend(self.base[op["tensor"]], self.artifacts.get(op["value"]),
                                                                strength))} for op in edit["body"]["ops"]]
-        weaker = edits.edit_id(ops)
-        check = edits.check(self.base, ops, self.units, self.artifacts, self.cfg["scope"]["protected_tensors"])[0]
-        record = self.ledger.append("weaken", {"strength": strength, "weaker": weaker}, edit=edit_id,
-                                    parents=[edit["id"]], base=self.base.state_hash)
-        self.ledger.append("edit", {"ops": ops, "rationale": f"{edit_id} at strength {strength}", "check": check},
-                           edit=weaker, parents=["R1", record["id"]], base=self.base.state_hash)
-        return record
+        return self._made("weaken", "weaker", ops, f"{edit_id} at strength {strength}", [edit["id"]],
+                          {"strength": strength}, edit_id)
 
     def predict(self, edit_id: str, gain: float, side_effects: str) -> dict:
         """Save what the driver expects, before any hidden item is scored."""
@@ -325,15 +325,19 @@ class Run:
         if edit is None:
             raise Refused("nothing_kept", "No edit is kept, so there is nothing to confirm.")
         guard = self.ledger.find("guard", edit=edit["edit"], mode="full")[0]
-        answer = self._score(edit["body"]["ops"], ["final", *self._behavior_pools("final")], ["kl.final"], edit)
         rules = self.cfg["gate"]
-        protected = self._protected(answer, "final")
-        verdict = gate.decide_final(answer["pools"]["final"], guard["body"]["protected"], protected,
-                                    answer["kl"]["kl.final"]["mean"], rules)
-        task = gate.describe(answer["pools"]["final"], rules["single_look_confidence"]) | {"scoring": self._scoring("task")}
-        record = self._append("final", answer, {"task": task, "protected": protected,
-                                                "kl": answer["kl"]["kl.final"]["mean"]},
-                              [edit["id"], guard["id"]], edit["edit"])
+        # A run that stopped between the scores and the verdict goes on from the recorded scores: final is read once.
+        if found := self.ledger.find("final", edit=edit["edit"]):
+            record = found[0]
+        else:
+            answer = self._score(edit["body"]["ops"], ["final", *self._behavior_pools("final")], ["kl.final"], edit)
+            task = gate.describe(answer["pools"]["final"], rules["single_look_confidence"])
+            record = self._append("final", answer, {"task": task | {"scoring": self._scoring("task")},
+                                                    "protected": self._protected(answer, "final"),
+                                                    "kl": answer["kl"]["kl.final"]["mean"]},
+                                  [edit["id"], guard["id"]], edit["edit"])
+        fresh = record["body"]
+        verdict = gate.decide_final(fresh["task"], guard["body"]["protected"], fresh["protected"], fresh["kl"], rules)
         return self._verdict(edit, verdict, "final", "confirm", [record["id"], guard["id"]])
 
     # Shared parts
@@ -353,6 +357,29 @@ class Run:
         if answer["state_hash"] != want:
             raise GraftLabError("the scorer rebuilt a different model than the one that was checked")
         return answer
+
+    def _replacements(self, old: Weights, tensors: dict) -> list[dict]:
+        return [{"op": "replace", "tensor": name, "before": "sha256:" + old[name].digest, "value": self.artifacts.add(t)}
+                for name, t in tensors.items()]
+
+    def _made(self, kind: str, key: str, ops: list[dict] | None, rationale: str, parents: list[str], body: dict,
+              edit: str | None = None, env: dict | None = None) -> dict:
+        """Record a step that makes an edit, and the edit, together: one without the other would block the run for good.
+
+        `key` is where the step names its edit. Without `ops` the step made none. The cap on changed weights is for
+        surgery, so it does not apply here: heal.targets and teach.targets say what training may reach.
+        """
+        name = check = None
+        if ops:
+            name = edits.edit_id(ops)
+            check = edits.check(self.base, ops, self.units, self.artifacts, self.cfg["scope"]["protected_tensors"])[0]
+        with self.ledger.together():
+            record = self.ledger.append(kind, body | {key: name}, edit=edit, parents=parents, base=self.base.state_hash,
+                                        env=env)
+            if name:
+                self.ledger.append("edit", {"ops": ops, "rationale": rationale, "check": check}, edit=name,
+                                   parents=["R1", record["id"]], base=self.base.state_hash)
+        return record
 
     def _append(self, kind, answer, body, parents, edit=None) -> dict:
         body = body | {"state_hash": answer["state_hash"], "generations": answer["generations"]}
@@ -418,3 +445,7 @@ class Run:
         if not found:
             raise Refused(rule, "A record this step depends on is missing.", next_step)
         return found[-1]
+
+
+def _write_base(folder: Path, path: Path) -> None:
+    (folder / BASE).write_text(json.dumps({"base_path": str(path)}) + "\n", encoding="utf-8")

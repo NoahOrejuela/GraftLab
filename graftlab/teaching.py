@@ -2,22 +2,17 @@
 
 from collections.abc import Callable
 
-from .autopilot import settle
 from .errors import Refused
 from .harness import Run
-
+from .procedure import begin, settle
 
 WEAKER = (0.8, 0.6, 0.4, 0.2)   # shares of the taught change to try, when all of it moves general text too far
 
 
 def run_teaching(run: Run, say: Callable[[str], None] = lambda _: None) -> dict:
     """Every step is in the ledger, so calling this again on an unfinished run goes on where it stopped."""
-    base = run.baseline()["body"]
-    say(f"base model scores {base['scores']['held_out']:.3f} on held-out")
-    if base["noisy"]:
-        return {"end": "stopped: the base model does not give the same answers twice"}
-    if base["target_met"]:
-        return {"end": "nothing to do: the base model already meets the target"}
+    if end := begin(run, say):
+        return {"end": end}
     try:
         taught = run.teach(say)["body"]
         if not taught["taught"]:

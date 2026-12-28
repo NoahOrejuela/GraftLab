@@ -116,7 +116,8 @@ flowchart LR
 2. **The search only proposes.** It sees dev questions. Held-out and final questions are scored in a separate process that
    returns totals only.
 3. **The gate decides.** It uses the lower bound of the gain, so a lucky score is not enough.
-4. **The evidence travels with the model.** Each export carries its cards, its report and its ledger.
+4. **The evidence travels with the model.** Each export carries its cards, its report and its ledger, and `verify`
+   checks the weights against them.
 
 [How it works](docs/how-it-works.md) has the detail, including what GraftLab does not guarantee.
 
@@ -130,7 +131,7 @@ flowchart LR
 | `python3 -m graftlab remove TASK MODEL ITEMS FOLDER` | Finds and removes the direction behind a behavior. |
 | `python3 -m graftlab teach TASK MODEL ITEMS FOLDER` | Trains a model on answers you know are right, and keeps the rest as it was. |
 | `python3 -m graftlab card SOURCE FOLDER` | Writes a model card and an operation card from a run, or from a JSON file or pipe. |
-| `python3 -m graftlab verify RUN` | Checks a run's ledger for changed or missing records. |
+| `python3 -m graftlab verify FOLDER` | Checks a run's ledger for changed or missing records, or an exported model against the ledger it came with. |
 
 ## Documentation
 

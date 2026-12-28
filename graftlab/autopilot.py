@@ -6,9 +6,10 @@ It uses only what a driver may use. The result is a dict whose `end` says where 
 from collections.abc import Callable, Iterator
 
 from . import adapters, checkpoint, edits, stats
-from .errors import GraftLabError, Refused
+from .errors import GraftLabError
 from .harness import Run
 from .localize import rank_by_effect, rank_units, rerank
+from .procedure import begin, heal, settle, try_edit
 
 
 def doses(k_start: int, longest: int, max_bisections: int) -> Iterator[int]:
@@ -32,12 +33,8 @@ def doses(k_start: int, longest: int, max_bisections: int) -> Iterator[int]:
 
 
 def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict:
-    base = run.baseline()["body"]
-    say(f"base model scores {base['scores']['held_out']:.3f} on held-out")
-    if base["noisy"]:
-        return {"end": "stopped: the base model does not give the same answers twice"}
-    if base["target_met"]:
-        return {"end": "nothing to do: the base model already meets the target"}
+    if end := begin(run, say):
+        return {"end": end}
     settings = run.cfg["localize"]
     ranking = _rank(run, settings, say)
     say(f"{len(ranking['units'])} units ranked, {len(ranking['excluded'])} left out for protected behaviors")
@@ -63,55 +60,6 @@ def run_autopilot(run: Run, say: Callable[[str], None] = lambda _: None) -> dict
     if healing and (healed := heal(run, pick(helped), result, say)):
         tries.insert(0, healed)   # the unhealed edit is the fallback, if the budget has a second look
     return result | settle(run, tries, say)
-
-
-def settle(run: Run, tries: list[dict], say) -> dict:
-    """Judge edits in order until one is kept, or a budget stops the run."""
-    ends, last = [], {}
-    for row in tries:
-        last = {k: v for k, v in row.items() if k in ("edit", "dose")}
-        end = confirm(run, row["edit"], row["gain"])
-        if "confirmed" in end:   # or "not confirmed": the final items were scored, so the run is over
-            return last | {"end": end}
-        ends.append(end)
-        if end.startswith("stopped"):
-            break
-        say(f"{row['edit']} {end}")
-    return last | {"end": "; then ".join(ends) or "no effect: healing did not bring the edit within its limits"}
-
-
-def confirm(run: Run, edit: str, gain: float) -> str:
-    """Take an edit that looked good on dev through the gate, and say how it ended."""
-    try:
-        if not run.ledger.find("eval", edit=edit, pool="held_out"):   # there when a stopped run goes on
-            run.predict(edit, gain, "none expected on protected behaviors")
-        records = [run.run_eval(edit, "held_out")["id"], run.guard_report(edit, "full")["id"]]
-    except Refused as refusal:
-        return f"stopped: {refusal}"
-    verdict = run.accept(edit, "keep", records)["body"]
-    if verdict["decision"] != "keep":
-        return f"reverted: {', '.join(verdict['failed'])}"
-    final = run.final_check()["body"]
-    return "confirmed" if final["decision"] == "confirmed" else f"not confirmed: {', '.join(final['failed'])}"
-
-
-def heal(run: Run, row: dict, result: dict, say) -> dict | None:
-    """Heal one edit. Returns the healed edit as a row to judge, or None when it is not worth a held-out look."""
-    say(f"healing {row['edit']}")
-    try:
-        found = run.heal(row["edit"])["body"]
-        result["healing"] = found
-        say(f"distance to the teachers {found['distance_before']:.4f} -> {found['distance_after']:.4f}")
-        if not found["healed"]:
-            return None
-        gain = run.run_eval(found["healed"], "dev")["body"]["gain"]
-        kl = run.guard_report(found["healed"], "screen")["body"]["kl"]
-    except Refused as refusal:
-        say(f"healing stopped: {refusal}")
-        return None
-    say(f"healed: dev gain {gain:+.3f} on items it was trained on, KL {kl:.3f}")
-    fits = gain >= run.cfg["gate"]["margin"] and kl < run.cfg["gate"]["kl_budget"]
-    return row | {"edit": found["healed"], "gain": gain} if fits else None
 
 
 def _unclear(ranking: dict, settings: dict) -> str | None:
@@ -150,7 +98,7 @@ def _rank(run: Run, settings: dict, say) -> dict:
     if settings["rerank_rounds"] and not _unclear(body, settings):
         body = rerank(rank, body, settings["rerank_every"], settings["rerank_rounds"], settings["top_k"])
     body["method"] = settings["method"]
-    run.ledger.append("ranking", body, parents=["R1", "R2"], base=run.base.state_hash)
+    run.note("ranking", body)
     return body
 
 
@@ -196,23 +144,4 @@ def _sweep(run: Run, units: list, settings: dict, say) -> tuple[list[dict], str 
 def _try_dose(run: Run, units: list, k: int, settings: dict, say) -> dict:
     row = {"dose": k} | try_edit(run, _mask(units[:k], settings["unit_kind"]), f"mask the top {k} units")
     say(f"dose {k}: {row['outcome']}" + (f", dev gain {row['gain']:+.3f}" if "gain" in row else ""))
-    return row
-
-
-def try_edit(run: Run, ops: list[dict], rationale: str) -> dict:
-    """Propose an edit, score it on dev, and measure its KL if it helped. `stop` is set when a budget ran out."""
-    row = {}
-    try:
-        edit = run.propose_edit(ops, rationale)
-        row["edit"] = edit["edit"]
-        if not edit["body"]["check"]["ok"]:
-            return row | {"outcome": "failed check: " + ", ".join(edit["body"]["check"]["failed"])}
-        seen = run.run_eval(row["edit"], "dev")["body"]
-        row["gain"], row["paired"] = seen["gain"], stats.Paired(seen["n"], seen["improved"], seen["worsened"])
-        row["outcome"] = "no gain"
-        if row["gain"] >= run.cfg["gate"]["margin"]:
-            row["kl"] = run.guard_report(row["edit"], "screen")["body"]["kl"]
-            row["outcome"] = "pass" if row["kl"] < run.cfg["gate"]["kl_budget"] else "over KL"
-    except Refused as refusal:
-        row |= {"outcome": f"refused: {refusal.rule}", "stop": f"stopped: {refusal}"}
     return row

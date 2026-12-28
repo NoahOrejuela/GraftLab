@@ -11,6 +11,16 @@ Every exported model, In-Dev or verified, comes with three files that say what i
 Steps that led nowhere stay in, marked "not used". If the base model came with an operation file of its own, and its hash
 matches the weights the run started from, that operation is listed too.
 
+## Check a model you were given
+
+```
+python3 -m graftlab verify MODEL_FOLDER
+```
+
+This hashes the weights again and compares them, the name and the status with the ledger in the folder. It works after the
+weights were split into other files, but not after quantizing. It shows that nothing was changed since the export, not
+who made it.
+
 ## For a run you already have
 
 ```

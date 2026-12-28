@@ -7,7 +7,7 @@ is the word with the largest logit. The last output word is the empty answer.
 from contextlib import contextmanager
 from math import fsum, sumprod
 
-from .. import dtypes, edits
+from .. import adapters, dtypes, edits
 from ..checkpoint import Tensor
 from ..scoring import log_softmax
 from . import schedule
@@ -18,7 +18,7 @@ NOISE = 200
 WORDS = {w: i for i, w in enumerate([*DOMAINS, *map(str, range(DIGITS)), *(f"n{i}" for i in range(NOISE))])}
 
 
-class Adapter:
+class Adapter(adapters.Adapter):
     def __init__(self, weights, folder=None, settings=None):
         self.weights = weights
         self.embed = _rows(weights["embed.weight"])
@@ -84,12 +84,6 @@ class Adapter:
             yield
         finally:
             self.layers = kept
-
-    def close(self):
-        pass
-
-    def unit_effects(self, rule, items, weights):
-        raise NotImplementedError("the toy model computes no gradients; use localize.method = \"contrast\"")
 
     def unit_sums(self, rule, prompts, groups):
         units = [(layer, i) for layer, (up, _, _) in enumerate(self.layers) for i in range(len(up))]
