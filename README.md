@@ -48,6 +48,8 @@ for hobby research, and for anyone who wants to know what an edit really did.
 - **Looped layers.** Run some of a model's layers more than once with the same weights, where a search finds that it
   helps. It needs no training, and it undoes like any other edit.
 - **Healing.** A short LoRA or QLoRA pass wins back what an edit cost, then faces the same gate.
+- **Your own model.** Give it a soul document and guidelines, and it trains a base model to be that assistant. Testing its
+  alignment and safety is up to you, outside GraftLab.
 - **Honest labels.** A model that has not met every required benchmark is exported with `In-Dev` in its name.
 - **Two cards per model.** A model card says what it is and how it scored. An operation card says what was done to it,
   step by step, including what was tried and dropped.
@@ -130,6 +132,7 @@ flowchart LR
 | `python3 -m graftlab loop TASK MODEL ITEMS FOLDER` | Runs some of a model's layers more than once, where that helps a task. |
 | `python3 -m graftlab remove TASK MODEL ITEMS FOLDER` | Finds and removes the direction behind a behavior. |
 | `python3 -m graftlab teach TASK MODEL ITEMS FOLDER` | Trains a model on answers you know are right, and keeps the rest as it was. |
+| `python3 -m graftlab build SETTINGS MODEL DOCUMENTS FOLDER` | Makes your own model from a base model, a `soul.md` and a `guidelines.md`. |
 | `python3 -m graftlab card SOURCE FOLDER` | Writes a model card and an operation card from a run, or from a JSON file or pipe. |
 | `python3 -m graftlab verify FOLDER` | Checks a run's ledger for changed or missing records, or an exported model against the ledger it came with. |
 
@@ -142,9 +145,10 @@ flowchart LR
 | [Remove a behavior's direction](docs/direction-removal.md) | Writing the prompts, a worked result, safety |
 | [Healing an edit](docs/healing.md) | LoRA and QLoRA, a worked result |
 | [Teach a skill](docs/teaching.md) | Writing the lessons, a worked result, limits |
+| [Build your own model](docs/building.md) | From a soul document and guidelines to a model, reading the lessons, testing it elsewhere |
 | [Loop some layers](docs/looping.md) | Making a looped transformer, one loop or several, a worked result, limits |
 | [Model and operation cards](docs/operation-cards.md) | What each export says about itself, and describing work done outside a run |
-| [`task.example.toml`](task.example.toml) | Every setting, explained in place |
+| [`task.example.toml`](task.example.toml), [`build.example.toml`](build.example.toml) | Every setting, explained in place |
 
 ## Contributing
 

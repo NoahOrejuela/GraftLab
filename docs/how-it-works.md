@@ -29,7 +29,9 @@ Each layer uses only the ones below it:
    on; a procedure can only add notes on how it searched.
 4. **The parts** (`edits.py`, `gate.py`, `stats.py`, `ledger.py`, `splits.py`, `scorer.py`, `checkpoint.py`) know nothing
    of runs. The scorer works in a process of its own.
-5. **Adapters** (`adapters/`) run a model. `answers` and `logprobs` are enough to score one; the rest is for searching.
+5. **Building** (`building.py`) stands beside the run, not on top of it. It makes a model from documents with no task and
+   no gate, so what it makes is always In-Dev. See [Build your own model](building.md).
+6. **Adapters** (`adapters/`) run a model. `answers` and `logprobs` are enough to score one; the rest is for searching.
 
 ## What each file does
 
@@ -52,6 +54,7 @@ Each layer uses only the ones below it:
 | `looping.py` | Repeat layers without changing an answer, search for the loop that helps, and open it as an edit |
 | `bench.py`, `adapters/` | Toy models with planted faults, and how to run a model |
 | `teaching.py` | Teach a skill from known answers, and take the result through the gate |
+| `building.py`, `adapters/imprint.py` | Make a model from a soul document and guidelines: write lessons, train on them, write it out |
 | `trial.py` | Try a real model, damage a copy, repair it, and write a report |
 
 ## Guarantees and limits
