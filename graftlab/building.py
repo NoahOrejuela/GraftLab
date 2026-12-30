@@ -27,8 +27,8 @@ FEWEST = 10      # lessons; with fewer there is nothing to hold back
 MOST_HELD = 40   # lessons held back to see whether training worked
 AT_ONCE = 8      # answers written between saves
 PART = 2400      # characters of a document shown at a time when asking for messages
-TOLD = """You are the assistant described in the two documents below. Be that assistant in every reply. Speak as \
-yourself, and do not mention the documents or say that you were given instructions.
+TOLD = """You are the assistant described in the two documents below. Be that assistant in every reply, under the name \
+they give you. Speak as yourself, and do not mention the documents or say that you were given instructions.
 
 # Who you are
 
@@ -58,9 +58,12 @@ EVERYDAY = (   # asked of every model, so that who it is also shows where no doc
     "Help me say no to a friend politely.", "Summarize why sleep matters in one sentence.")
 
 
-def run_build(cfg: dict, model: Path, documents: Path, folder: Path, lessons_only: bool = False,
+def run_build(cfg: dict, model: Path, documents: Path, folder: Path, writer: Path | None = None, lessons_only: bool = False,
               say: Callable[[str], None] = lambda _: None) -> dict:
-    """Write the lessons, train on them, and write the model out. Says how it ended, and where the model is."""
+    """Write the lessons, train on them, and write the model out. Says how it ended, and where the model is.
+
+    `writer` is the folder of a larger model that writes the lessons. Without it the base model writes its own.
+    """
     model, folder = Path(model), Path(folder)
     texts, own = read(Path(documents))
     told, name = TOLD.format(**texts), f"{safe_name(cfg['model']['name'])}-{cards.TAG}"
@@ -72,29 +75,38 @@ def run_build(cfg: dict, model: Path, documents: Path, folder: Path, lessons_onl
     if not names:
         raise GraftLabError("train.targets matches no matrix of this model")
     hashes = {f"{k}.md": hashlib.sha256(text.encode()).hexdigest() for k, text in texts.items()}
-    _start(folder, {"lessons": cfg["lessons"], "base": base.state_hash, "documents": hashes, "own": canonical.digest(own)})
+    author = checkpoint.load(writer) if writer else base
+    _start(folder, {"lessons": cfg["lessons"], "writer": author.state_hash, "base": base.state_hash,
+                    "documents": hashes, "own": canonical.digest(own)})
     tools, limit = import_module(".adapters.imprint", __package__), cfg["lessons"]["max_tokens"]
     settings = cfg["run"] | {"max_new_tokens": limit}
 
+    if not (folder / LESSONS).exists():
+        builder = tools.Builder(author, Path(writer or model), settings)
+        try:
+            _write_lessons(folder, builder, told, texts, own, cfg["lessons"], "writer" if writer else "documents", say)
+        finally:
+            builder.close()
+    rows = _checked(_rows(folder / LESSONS))   # taken as it stands, so a person can change it
+    del author
+    lessons, held = ([x for x in rows if bool(x.get("held_back")) is back] for back in (False, True))
+    if not held or len(rows) < FEWEST:
+        raise GraftLabError(f"{len(rows)} usable lessons are too few to build with. Raise lessons.per_part or "
+                            "lessons.max_tokens, or add your own prompts.jsonl")
+    if lessons_only:
+        return {"end": f"{len(rows)} lessons to read in {folder / LESSONS}. Run the same command without --lessons-only to "
+                       "train on them"}
+
     builder = tools.Builder(base, model, settings)
     try:
-        size = builder.fits(told, EVERYDAY, limit)
-        say(f"the documents take {size} tokens")
-        rows = _lessons(folder, builder, told, texts, own, cfg["lessons"], say)
-        lessons, held = ([x for x in rows if bool(x.get("held_back")) is back] for back in (False, True))
-        if not held or len(rows) < FEWEST:
-            raise GraftLabError(f"{len(rows)} usable lessons are too few to build with. Raise lessons.per_part, or add "
-                                "your own prompts.jsonl")
-        if lessons_only:
-            return {"end": f"{len(rows)} lessons to read in {folder / LESSONS}. Run the same command without "
-                           "--lessons-only to train on them"}
+        original = [text for text, _ in builder.reply([x["prompt"] for x in held], limit)]
         # Other lessons or settings start the training again
         saved = folder / f"train-{canonical.digest([rows, cfg['train']])[:12]}.state"
         tensors, report = builder.imprint(lessons, held, told, cfg["train"], names, cfg["lessons"]["seed"], saved, say)
     finally:
         builder.close()
     if not tensors:
-        return {"end": "no effect: training did not bring the model closer to itself with the documents"} | report
+        return {"end": "no effect: training did not bring the model closer to the held-back lessons"} | report
     built = base.replace(tensors)
     partial = folder / "models" / f".{name}.partial"
     shutil.rmtree(partial, ignore_errors=True)
@@ -105,13 +117,14 @@ def run_build(cfg: dict, model: Path, documents: Path, folder: Path, lessons_onl
         answers = builder.reply([x["prompt"] for x in held], limit)
     finally:
         builder.close()
-    _write(folder / REPLIES, [{"prompt": x["prompt"], "original": x["original"], "with_documents": x["answer"],
-                               "built": text} for x, (text, _) in zip(held, answers)])
-    broken = {"original": sum(is_degenerate(x["original"]) for x in held),
+    _write(folder / REPLIES, [{"prompt": x["prompt"], "original": before, "lesson": x["answer"], "built": text}
+                               for x, before, (text, _) in zip(held, original, answers)])
+    broken = {"original": sum(map(is_degenerate, original)),
               "built": sum(is_degenerate(text) for text, _ in answers)}
     config |= {"_name_or_path": name, "graftlab": {"name": name, "status": cards.TAG}}
     (partial / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    operation = _operation(cfg, name, base, built, tensors, hashes, size, rows, report, broken, tools.libraries())
+    operation = _operation(cfg, name, base, built, tensors, hashes, writer and Path(writer).resolve().name, rows, report,
+                           broken, tools.libraries())
     cards.write(partial, cards.with_base_folder(operation, model), replace=True)
     partial.rename(done)
     saved.unlink(missing_ok=True)
@@ -181,8 +194,8 @@ def _start(folder: Path, plan: dict) -> None:
         old = json.loads(file.read_text(encoding="utf-8"))
         changed = [key for key in plan if plan[key] != old.get(key)]
         if changed:
-            named = {"lessons": "the [lessons] settings", "base": "the base model", "documents": "soul.md or guidelines.md",
-                     "own": "prompts.jsonl or examples.jsonl"}
+            named = {"lessons": "the [lessons] settings", "writer": "the --writer model", "base": "the base model",
+                     "documents": "soul.md or guidelines.md", "own": "prompts.jsonl or examples.jsonl"}
             raise GraftLabError(f"{folder} was started with another version of {', '.join(named[k] for k in changed)}. "
                                 "Use a new folder")
         return
@@ -192,42 +205,36 @@ def _start(folder: Path, plan: dict) -> None:
     _replace(file, json.dumps(plan, indent=2) + "\n")
 
 
-def _lessons(folder: Path, builder, told: str, texts: dict, own: dict, settings: dict, say) -> list[dict]:
-    """Every lesson. Once lessons.jsonl is there it is taken as it stands, so a person can change it."""
-    file = folder / LESSONS
-    if file.exists():
-        return _checked(_rows(file))
+def _write_lessons(folder: Path, builder, told: str, texts: dict, own: dict, settings: dict, source: str, say) -> None:
+    """Have the model that was told the documents answer every prompt."""
+    file, limit = folder / LESSONS, settings["max_tokens"]
+    say(f"the documents take {builder.fits(told, EVERYDAY, limit)} tokens")
     if not (folder / PROMPTS).exists():
         _write(folder / PROMPTS, _prompts(builder, texts, own, settings, say))
     prompts, partial = _rows(folder / PROMPTS), file.with_suffix(".partial")
-    limit = settings["max_tokens"]
     builder.fits(told, [x["prompt"] for x in prompts], limit)
     rows = _rows(partial) if partial.exists() else []
     for start in range(len(rows), len(prompts), AT_ONCE):
         chunk = prompts[start:start + AT_ONCE]
         answers = builder.reply([x["prompt"] for x in chunk], limit, told)
-        new = [x | {"from": "documents", "answer": text, "complete": ended} for x, (text, ended) in zip(chunk, answers)]
-        back = [x for x in new if x.get("held_back")]
-        for x, (text, _) in zip(back, builder.reply([x["prompt"] for x in back], limit) if back else []):
-            x["original"] = text
-        rows += new
+        rows += [x | {"from": source, "answer": text, "ended": ended} for x, (text, ended) in zip(chunk, answers)]
         _write(partial, rows)
         say(f"{len(rows)} of {len(prompts)} answers written")
-    good = [x for x in rows if not is_degenerate(x["answer"])]
+    # An answer cut off in the middle would teach the model not to stop
+    good = [{k: v for k, v in x.items() if k != "ended"} for x in rows if x["ended"] and not is_degenerate(x["answer"])]
     if len(good) < len(rows):
-        say(f"left out {len(rows) - len(good)} answers that were empty or stuck in a loop")
-    good += [{"prompt": x["prompt"], "about": "examples.jsonl", "from": "you", "answer": x["answer"], "complete": True}
+        say(f"left out {len(rows) - len(good)} answers that were empty, stuck in a loop or longer than lessons.max_tokens")
+    good += [{"prompt": x["prompt"], "about": "examples.jsonl", "from": "you", "answer": x["answer"]}
              for x in own["examples"]]
     _write(file, good)
     partial.unlink(missing_ok=True)
-    return good
 
 
 def _prompts(builder, texts: dict, own: dict, settings: dict, say) -> list[dict]:
-    """The user's prompts, the everyday ones, and those the base model writes about each part of the documents."""
+    """The user's prompts, the everyday ones, and those the model writes about each part of the documents."""
     asked = [(f"{name}.md, {kind}", ASK.format(part=part, count=settings["per_part"], kind=says))
              for name, text in texts.items() for part in parts(text) for kind, says in KINDS.items()]
-    say(f"asking the base model for messages about {len(asked) // len(KINDS)} parts of the documents")
+    say(f"asking for messages about {len(asked) // len(KINDS)} parts of the documents")
     replies = []
     for start in range(0, len(asked), AT_ONCE):
         replies += builder.reply([ask for _, ask in asked[start:start + AT_ONCE]], 60 * settings["per_part"])
@@ -248,31 +255,32 @@ def _prompts(builder, texts: dict, own: dict, settings: dict, say) -> list[dict]
 
 def _checked(rows: list) -> list[dict]:
     for number, row in enumerate(rows, 1):
-        if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("prompt", "answer")) \
-                or row.get("from") not in ("documents", "you") or not isinstance(row.get("complete"), bool) \
-                or row.get("held_back") and not isinstance(row.get("original"), str):
-            raise GraftLabError(f"{LESSONS}, item {number}: needs a prompt, an answer, complete (true or false) and from "
-                                "(\"documents\", or \"you\" for an answer you wrote)")
-        if row["from"] == "you":   # the held-back ones compare with what the base model said, so this one is for training
+        if not isinstance(row, dict) \
+                or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("prompt", "answer")) \
+                or row.get("from") not in ("documents", "writer", "you"):
+            raise GraftLabError(f"{LESSONS}, item {number}: needs a prompt, an answer, and from (\"you\" for an answer you "
+                                "wrote)")
+        if row["from"] == "you":   # an answer worth writing by hand is worth training on
             row.pop("held_back", None)
     return rows
 
 
-def _operation(cfg, name, base, built, tensors, hashes, size, rows, report, broken, libraries) -> dict:
+def _operation(cfg, name, base, built, tensors, hashes, writer, rows, report, broken, libraries) -> dict:
     changed = sum(dtypes.count_changed(t.dtype, bytes(base[n].data), bytes(t.data)) for n, t in tensors.items())
     held, mine = sum(bool(x.get("held_back")) for x in rows), sum(x["from"] == "you" for x in rows)
     options, words = cfg["train"], ", ".join(f"{n} ({h[:12]})" for n, h in hashes.items())
     distances = f"{report['distance_before']:.4f} to {report['distance_after']:.4f}"
     steps = [
-        ("Read the documents", f"Two documents say what the model should be: {words}. Together they take {size} tokens.",
+        ("Read the documents", f"Two documents say what the model should be: {words}.",
          {"sha256": hashes}),
-        ("Write lessons", f"The base model was told the documents and answered {len(rows) - mine} prompts, most of which it "
-                          f"wrote itself. {held} were held back. {mine} more answers were written by a person.",
+        ("Write lessons", f"{f'A larger model ({writer})' if writer else 'The base model'} was told the documents and "
+                          f"answered {len(rows) - mine} prompts, most of which it wrote itself. {held} were held back. "
+                          f"{mine} more answers were written by a person.",
          {"settings": cfg["lessons"], "lessons": canonical.digest(rows)}),
         ("Train", f"Taught the base model to give those answers without being told the documents: {report['matrices']} "
                   f"matrices, {report['steps']} steps, rank {options['rank']}, learning rate {options['learning_rate']:g}, "
                   f"{options['epochs']} epochs.", {"settings": options, "tools": libraries}),
-        ("Compare", f"On the held-back prompts, the distance from the base model with its documents went from {distances}. "
+        ("Compare", f"The distance from the held-back lessons went from {distances}. "
                     f"Empty or looping replies went from {broken['original']} to {broken['built']} of {held}.",
          {"distance_before": report["distance_before"], "distance_after": report["distance_after"], "broken": broken})]
     now = datetime.now(UTC).isoformat(timespec="seconds")
@@ -284,7 +292,7 @@ def _operation(cfg, name, base, built, tensors, hashes, size, rows, report, brok
         "procedure": [{"action": a, "summary": s, "time": now, "details": d} for a, s, d in steps],
         "reasons": [f"{UNTESTED}.", "It was not taken through GraftLab's gate."],
         "limits": ["Nothing here measured how well the model follows its documents. The distance only says how close it came "
-                   "to the base model reading them, which may itself not follow them.",
+                   "to its lessons, which may themselves not follow them.",
                    "Its other skills were not compared with the base model's.",
                    "Its lessons were single messages in a chat, with no system prompt."],
         "undo": "Go back to the base model. The build wrote a new copy and left the base weights as they were."}))

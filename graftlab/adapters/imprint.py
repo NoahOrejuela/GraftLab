@@ -1,8 +1,8 @@
 """Train a model to answer without its documents the way it answers with them.
 
-The model teaches itself. Told the documents before every prompt, it writes the lessons. Then small matrices next to its
+The model can teach itself. Told the documents before every prompt, it writes the lessons. Then small matrices next to its
 own are trained until it gives the same answers, word by word, with nothing told. This is context distillation (Askell et
-al., 2021, arXiv:2112.00861). Answers a person wrote are learned as they stand.
+al., 2021, arXiv:2112.00861). Answers from anyone else, a larger model or a person, are learned as they stand.
 """
 
 import random
@@ -64,7 +64,7 @@ class Builder(lora.Trainee):
                 (self._loss(study[i]) / len(places)).backward()
 
         def line(distance: float) -> str:
-            return f"distance from the model with its documents {distance:.4f}, on held-back lessons"
+            return f"distance from the held-back lessons {distance:.4f}"
 
         before = average()
         say(f"before: {line(before)}")
@@ -77,10 +77,9 @@ class Builder(lora.Trainee):
             "distance_before": before, "distance_after": after, "steps": steps, "matrices": len(names)}
 
     def _study(self, lesson: dict, documents: str) -> dict | tuple:
-        if lesson["from"] == "you":
+        if lesson["from"] != "documents":
             return self.spell(lesson)
-        text = self.tokenizer(lesson["answer"], add_special_tokens=False).input_ids
-        text += [self.tokenizer.eos_token_id] if lesson["complete"] else []
+        text = self.tokenizer(lesson["answer"], add_special_tokens=False).input_ids + [self.tokenizer.eos_token_id]
         self.system = documents
         try:
             taught = self.teach(lesson, text)
@@ -90,4 +89,5 @@ class Builder(lora.Trainee):
         return taught | {"tokens": torch.cat([prompt, torch.tensor([text])], dim=1), "start": prompt.shape[1] - 1}
 
     def _loss(self, lesson: dict | tuple) -> torch.Tensor:
+        """How far the model is from one lesson, per token: KL from itself with the documents, or loss on a given answer."""
         return self.lesson_loss([lesson])[0] if isinstance(lesson, tuple) else self.distance(lesson)

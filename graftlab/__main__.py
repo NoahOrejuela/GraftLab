@@ -29,6 +29,8 @@ def main() -> int:
     build.add_argument("documents", type=Path, help="a folder with soul.md and guidelines.md, and if you like prompts.jsonl "
                                                     "and examples.jsonl")
     build.add_argument("folder", type=Path, help="a folder for the lessons and the model; an unfinished build in it goes on")
+    build.add_argument("--writer", type=Path, help="the folder of a larger model that writes the lessons; the base model "
+                                                   "writes its own if left out")
     build.add_argument("--lessons-only", action="store_true", help="stop when the lessons are written, so you can read them")
     demo = commands.add_parser("demo", help="plant a fault in a tiny model, then find and repair it")
     demo.add_argument("folder", type=Path, help="a new folder for the model, the run and the export")
@@ -80,7 +82,8 @@ def _tell(line: str) -> None:
 
 
 def _build(args) -> int:
-    result = run_build(config.load_build(args.settings), args.model, args.documents, args.folder, args.lessons_only, _tell)
+    result = run_build(config.load_build(args.settings), args.model, args.documents, args.folder, args.writer,
+                       args.lessons_only, _tell)
     print(result["end"])
     if "model" in result:
         print(f"written to {result['model']}")

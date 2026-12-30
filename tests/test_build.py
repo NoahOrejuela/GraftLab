@@ -12,7 +12,7 @@ from graftlab.building import LESSONS, REPLIES, run_build
 from graftlab.errors import ConfigError, GraftLabError
 from tests import stubs
 from tests.test_heal import number
-from tests.test_transformers import READY, SETTINGS, Case, make
+from tests.test_transformers import READY, SETTINGS, WORDS, Case, make
 
 EXAMPLE = Path(__file__).parent.parent / "build.example.toml"
 SOUL = "# Soul\n\nBrave.\n\n## Voice\n\nPlain words.\n"
@@ -40,7 +40,7 @@ class FakeBuilder:
         if "<part>" in prompts[0]:
             return [(f"1. \"message {i} a\"\n2. message {i} b\n3. one too many", True) for i, _ in enumerate(prompts, 8 * sum("<part>" in p[0] for p, _ in self.calls) - 8)]
         who = "told" if documents else f"{self.weights['skill.task'].values()[0]:.1f}"
-        return [("" if p == "Hi!" and documents else f"{who}: {p}", True) for p in prompts]
+        return [("" if p == "Hi!" and documents else f"{who}: {p}", p != "I had a bad day.") for p in prompts]
 
     def imprint(self, lessons, held_back, documents, options, names, seed, saved, say):
         FakeBuilder.trained, FakeBuilder.held, FakeBuilder.names = lessons, held_back, names
@@ -90,7 +90,7 @@ class Steps(unittest.TestCase):
         self.assertEqual(operation["base"]["hash"], stubs.model().state_hash)
         self.assertNotIn(str(self.folder), json.dumps(operation))
         replies = [json.loads(line) for line in (self.out / REPLIES).read_text().splitlines()]
-        self.assertEqual({(r["original"][:3], r["with_documents"][:4], r["built"][:3]) for r in replies}, {("0.5", "told", "0.7")})
+        self.assertEqual({(r["original"][:3], r["lesson"][:4], r["built"][:3]) for r in replies}, {("0.5", "told", "0.7")})
         self.assertEqual(stubs.model().state_hash, checkpoint.load(self.base).rehash())
         with self.assertRaisesRegex(GraftLabError, "already there"):
             self.build()
@@ -102,7 +102,8 @@ class Steps(unittest.TestCase):
         self.assertIn("message 0 a", prompts)
         self.assertNotIn("one too many", prompts)
         self.assertNotIn("Hi!", prompts)   # its answer was empty
-        self.assertEqual(len(prompts), len(building.EVERYDAY) - 1 + 3 * 3 * 2)   # three parts, three kinds, two each
+        self.assertNotIn("I had a bad day.", prompts)   # cut off
+        self.assertEqual(len(prompts), len(building.EVERYDAY) - 2 + 3 * 3 * 2)   # three parts, three kinds, two each
         told = [documents for _, documents in FakeBuilder.calls if documents]
         self.assertTrue(told and all("Plain words." in t and "{braces} stay." in t for t in told))
         self.assertFalse((self.out / "models").exists())
@@ -123,7 +124,21 @@ class Steps(unittest.TestCase):
         calls = len(FakeBuilder.calls)
         self.cfg["train"]["rank"], self.cfg["model"]["name"] = 4, "second"
         self.assertEqual(self.build()["model"].name, "second-In-Dev")
-        self.assertEqual(len(FakeBuilder.calls), calls + 1)   # only the held-back prompts, asked of the new model
+        self.assertEqual(len(FakeBuilder.calls), calls + 2)   # only the held-back prompts, before and after training
+
+    def test_a_larger_model_can_write_the_lessons(self):
+        writer = self.folder / "Big-1"
+        writer.mkdir()
+        checkpoint.save(stubs.model().replace({"skill.task": number(0.9)}), writer / "model.safetensors")
+        path = self.build(writer=writer)["model"]
+        self.assertEqual({x["from"] for x in FakeBuilder.trained + FakeBuilder.held}, {"writer"})
+        self.assertIn("(Big-1)", (path / cards.OPERATION_CARD).read_text())
+        self.assertNotIn(str(self.folder), (path / cards.OPERATION).read_text())
+        original = json.loads((self.out / REPLIES).read_text().splitlines()[0])["original"]
+        self.assertTrue(original.startswith("0.5"))   # the base's own answer, not the writer's
+        self.cfg["model"]["name"] = "second"
+        with self.assertRaisesRegex(GraftLabError, "--writer"):
+            self.build()
 
     def test_a_broken_lesson_is_named(self):
         self.build(lessons_only=True)
@@ -201,9 +216,10 @@ class Training(Case):
         builder = imprint.Builder(self.base, self.path, SETTINGS)
         plain, with_documents = builder.reply(prompts, 4), builder.reply(prompts, 4, told)
         self.assertNotEqual(plain, with_documents)
-        rows = [{"prompt": p, "answer": t, "complete": c, "from": "documents"} for p, (t, c) in zip(prompts, with_documents)]
-        mine = {"prompt": "zz", "answer": "q", "complete": True, "from": "you"}
-        tensors, report = builder.imprint([*rows[5:], mine], rows[:5], told, self.options, self.names, 0, self.folder / "state")
+        rows = [{"prompt": p, "answer": t, "from": "documents"} for p, (t, _) in zip(prompts, with_documents) if t]
+        mine = {"prompt": "zz", "answer": "q", "from": "you"}
+        # Random weights hold no rule to carry over to new prompts, so the ones measured are also trained on
+        tensors, report = builder.imprint([*rows, mine], rows[:8], told, self.options, self.names, 0, self.folder / "state")
         self.assertLess(report["distance_after"], 0.7 * report["distance_before"])
         after = Adapter(self.base.replace(tensors), self.path, SETTINGS).answers(prompts)
         same = [sum(a == t for a, (t, _) in zip(answers, with_documents)) for answers in ([t for t, _ in plain], after)]
@@ -211,14 +227,14 @@ class Training(Case):
 
     def test_the_teacher_sees_the_documents_and_the_student_does_not(self):
         builder = imprint.Builder(self.base, self.path, SETTINGS)
-        lesson = {"prompt": "de", "answer": "fg", "complete": False, "from": "documents"}
+        lesson = {"prompt": "de", "answer": "fg", "from": "documents"}
         study = builder._study(lesson, "abc")
-        self.assertEqual(builder.tokenizer.decode(study["tokens"][0]), "?de:fg")
+        self.assertEqual(builder.tokenizer.decode(study["tokens"][0]), "?de:fg<|endoftext|>")
         with torch.no_grad():
-            told = builder.teach(lesson, [5, 6])["logs"]
+            plain = builder.teach(lesson, [5, 6, WORDS])["logs"]
             builder.system = "abc"
-            self.assertTrue(torch.equal(builder.teach(lesson, [5, 6])["logs"], study["logs"]))
-        self.assertFalse(torch.equal(told, study["logs"]))
+            self.assertTrue(torch.equal(builder.teach(lesson, [5, 6, WORDS])["logs"], study["logs"]))
+        self.assertFalse(torch.equal(plain, study["logs"]))
         self.assertIn("!abc?de:", builder.tokenizer.decode(builder._encode("de")[0]))
 
     def test_documents_that_do_not_fit_are_refused(self):
