@@ -127,7 +127,8 @@ def run_build(cfg: dict, model: Path, documents: Path, folder: Path, writer: Pat
                            broken, tools.libraries())
     cards.write(partial, cards.with_base_folder(operation, model), replace=True)
     partial.rename(done)
-    saved.unlink(missing_ok=True)
+    for file in (saved, saved.with_suffix(".best")):
+        file.unlink(missing_ok=True)
     return {"end": f"built {name}. {UNTESTED}", "model": done, "broken": broken} | report
 
 
@@ -223,7 +224,7 @@ def _write_lessons(folder: Path, builder, told: str, texts: dict, own: dict, set
     # An answer cut off in the middle would teach the model not to stop
     good = [{k: v for k, v in x.items() if k != "ended"} for x in rows if x["ended"] and not is_degenerate(x["answer"])]
     if len(good) < len(rows):
-        say(f"left out {len(rows) - len(good)} answers that were empty, stuck in a loop or longer than lessons.max_tokens")
+        say(f"answers left out as empty, stuck in a loop or longer than lessons.max_tokens: {len(rows) - len(good)}")
     good += [{"prompt": x["prompt"], "about": "examples.jsonl", "from": "you", "answer": x["answer"]}
              for x in own["examples"]]
     _write(file, good)
@@ -278,8 +279,8 @@ def _operation(cfg, name, base, built, tensors, hashes, writer, rows, report, br
                           f"{mine} more answers were written by a person.",
          {"settings": cfg["lessons"], "lessons": canonical.digest(rows)}),
         ("Train", f"Taught the base model to give those answers without being told the documents: {report['matrices']} "
-                  f"matrices, {report['steps']} steps, rank {options['rank']}, learning rate {options['learning_rate']:g}, "
-                  f"{options['epochs']} epochs.", {"settings": options, "tools": libraries}),
+                  f"matrices, up to {report['steps']} steps, rank {options['rank']}, learning rate {options['learning_rate']:g}, "
+                  f"{options['epochs']} epochs. The point closest to the held-back lessons was kept.", {"settings": options, "tools": libraries}),
         ("Compare", f"The distance from the held-back lessons went from {distances}. "
                     f"Empty or looping replies went from {broken['original']} to {broken['built']} of {held}.",
          {"distance_before": report["distance_before"], "distance_after": report["distance_after"], "broken": broken})]

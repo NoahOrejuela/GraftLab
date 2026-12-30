@@ -12,8 +12,8 @@ seed = 0
 
 [train]
 rank = 16
-learning_rate = 1e-4
-epochs = 3
+learning_rate = 2e-4
+epochs = 3                  # an upper limit: the point that does best on the held-back lessons is kept
 batch_size = 8
 targets = ["model.*layers.*.mlp.*_proj.weight", "model.*layers.*.self_attn.*_proj.weight",
            "model.*layers.*.linear_attn.*proj*.weight"]

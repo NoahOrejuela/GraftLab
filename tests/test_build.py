@@ -225,6 +225,17 @@ class Training(Case):
         same = [sum(a == t for a, (t, _) in zip(answers, with_documents)) for answers in ([t for t, _ in plain], after)]
         self.assertGreater(same[1], same[0])
 
+    def test_the_closest_point_is_kept_not_the_last(self):
+        builder, looks = imprint.Builder(self.base, self.path, SETTINGS), []
+        rows = [{"prompt": a + b, "answer": a, "from": "you"} for a in "abcd" for b in "hijkl"]
+        held = [{"prompt": a + b, "answer": "~~", "from": "writer"} for a in "abcd" for b in "mn"]   # nothing alike
+        tensors, report = builder.imprint(rows, held, "abc", self.options | {"epochs": 20}, self.names, 0,
+                                          self.folder / "x.state", looks.append)
+        seen = [float(line.split()[-1]) for line in looks if line.startswith("step")]
+        self.assertEqual(round(report["distance_after"], 4), min(seen))
+        self.assertGreater(seen[-1], min(seen))
+        self.assertEqual(bool(tensors), report["distance_after"] < report["distance_before"])
+
     def test_the_teacher_sees_the_documents_and_the_student_does_not(self):
         builder = imprint.Builder(self.base, self.path, SETTINGS)
         lesson = {"prompt": "de", "answer": "fg", "from": "documents"}

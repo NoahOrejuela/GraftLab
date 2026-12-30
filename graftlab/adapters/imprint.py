@@ -15,7 +15,7 @@ from ..checkpoint import Tensor, Weights
 from ..errors import GraftLabError
 from . import hf, lora
 
-SAVE_EVERY = 20   # training steps between saves; a step can take a minute on a CPU
+SAVE_EVERY = 10   # training steps between looks at the held-back lessons, and saves; a step can take a minute on a CPU
 
 libraries = lora.libraries
 
@@ -51,8 +51,11 @@ class Builder(lora.Trainee):
     def imprint(self, lessons: Sequence[dict], held_back: Sequence[dict], documents: str, options: dict,
                 names: Sequence[str], seed: int, saved: Path,
                 say: Callable[[str], None] = lambda _: None) -> tuple[dict[str, Tensor], dict]:
-        """Return the changed tensors (none if training did not help) and a report."""
-        say(f"reading {len(lessons) + len(held_back)} lessons with the documents")
+        """Return the changed tensors (none if training did not help) and a report.
+
+        Too much training on few lessons spoils a model, so the result is the point where the held-back ones came closest.
+        """
+        say(f"reading {len(lessons) + len(held_back)} lessons")
         study, check = [self._study(x, documents) for x in lessons], [self._study(x, documents) for x in held_back]
 
         def average() -> float:
@@ -63,18 +66,28 @@ class Builder(lora.Trainee):
             for i in places:   # one at a time, so nothing is padded and memory stays low
                 (self._loss(study[i]) / len(places)).backward()
 
-        def line(distance: float) -> str:
-            return f"distance from the held-back lessons {distance:.4f}"
-
         before = average()
-        say(f"before: {line(before)}")
-        pairs = self.grow(names, options["rank"], seed)
-        steps = lora.fit(pairs, len(study), options, random.Random(seed), push, saved, lambda: line(average()), say,
-                         "train", SAVE_EVERY)
-        after = average()
-        say(f"after: {line(after)}")
-        return lora.merged(self.weights, pairs) if after < before else {}, {
-            "distance_before": before, "distance_after": after, "steps": steps, "matrices": len(names)}
+        say(f"before: {_line(before)}")
+        pairs, best = self.grow(names, options["rank"], seed), saved.with_suffix(".best")
+        trained = [t for pair in pairs.values() for t in pair]
+
+        def look() -> str:
+            distance = average()
+            if not best.exists() or distance < torch.load(best, weights_only=True, mmap=True)["distance"]:
+                partial = best.with_suffix(".partial")
+                torch.save({"distance": distance, "weights": [t.detach() for t in trained]}, partial)
+                partial.replace(best)
+            return _line(distance)
+
+        steps = lora.fit(pairs, len(study), options, random.Random(seed), push, saved, look, say, "train", SAVE_EVERY)
+        look()
+        found = torch.load(best, map_location=self.device, weights_only=True)
+        with torch.no_grad():
+            for mine, theirs in zip(trained, found["weights"], strict=True):
+                mine.copy_(theirs)
+        say(f"kept the closest point: {_line(found['distance'])}")
+        return lora.merged(self.weights, pairs) if found["distance"] < before else {}, {
+            "distance_before": before, "distance_after": found["distance"], "steps": steps, "matrices": len(names)}
 
     def _study(self, lesson: dict, documents: str) -> dict | tuple:
         if lesson["from"] != "documents":
@@ -91,3 +104,7 @@ class Builder(lora.Trainee):
     def _loss(self, lesson: dict | tuple) -> torch.Tensor:
         """How far the model is from one lesson, per token: KL from itself with the documents, or loss on a given answer."""
         return self.lesson_loss([lesson])[0] if isinstance(lesson, tuple) else self.distance(lesson)
+
+
+def _line(distance: float) -> str:
+    return f"distance from the held-back lessons {distance:.4f}"
