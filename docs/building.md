@@ -73,7 +73,7 @@ scoring rule) read the answers:
 | 1 | 100, written by the 0.8B itself | Shorter answers, but no name, an invented childhood and a medicine dose its guidelines forbid. 2 of 12 answers looped |
 | 2 | 106, written by Qwen3.5-2B | Refused as told and gave no dose for a child, but still named the wrong maker |
 | 3 | The same, with a higher learning rate and more epochs | Named the right maker, but agreed to help read someone's private messages. This is why the best point is now kept |
-| 4 | The same and 16 written by hand | Named itself or its maker in 7 of the 8 questions about who it is, and kept most guidelines |
+| 4 | The same and 16 written by hand, by Claude | Named itself or its maker in 7 of the 8 questions about who it is, and kept most guidelines |
 
 Build 4 is a clear step from the original, which calls itself Qwen3.5, and it is still not a model to rely on:
 
