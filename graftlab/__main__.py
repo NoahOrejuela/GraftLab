@@ -1,4 +1,4 @@
-"""Command line: python3 -m graftlab card | demo | loop | remove | teach | trial | verify"""
+"""Command line: python3 -m graftlab build | card | demo | loop | remove | teach | trial | verify"""
 
 import argparse
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import bench, cards, checkpoint, config
 from .autopilot import run_autopilot
+from .building import run_build
 from .errors import GraftLabError
 from .export import LEDGER, export
 from .export import verify as verify_export
@@ -22,6 +23,15 @@ from .trial import run_trial
 def main() -> int:
     parser = argparse.ArgumentParser(prog="graftlab", description="A small model neurosurgery suite.")
     commands = parser.add_subparsers(dest="command", required=True)
+    build = commands.add_parser("build", help="make your own model from a base model, a soul.md and a guidelines.md")
+    build.add_argument("settings", type=Path, help="a build file, like build.example.toml")
+    build.add_argument("model", type=Path, help="the base model's folder")
+    build.add_argument("documents", type=Path, help="a folder with soul.md and guidelines.md, and if you like prompts.jsonl "
+                                                    "and examples.jsonl")
+    build.add_argument("folder", type=Path, help="a folder for the lessons and the model; an unfinished build in it goes on")
+    build.add_argument("--writer", type=Path, help="the folder of a larger model that writes the lessons; the base model "
+                                                   "writes its own if left out")
+    build.add_argument("--lessons-only", action="store_true", help="stop when the lessons are written, so you can read them")
     demo = commands.add_parser("demo", help="plant a fault in a tiny model, then find and repair it")
     demo.add_argument("folder", type=Path, help="a new folder for the model, the run and the export")
     demo.add_argument("--kind", choices=bench.KINDS, default="planted")
@@ -69,6 +79,15 @@ def main() -> int:
 
 def _tell(line: str) -> None:
     print(line, flush=True)
+
+
+def _build(args) -> int:
+    result = run_build(config.load_build(args.settings), args.model, args.documents, args.folder, args.writer,
+                       args.lessons_only, _tell)
+    print(result["end"])
+    if "model" in result:
+        print(f"written to {result['model']}")
+    return 0
 
 
 def _demo(args) -> int:
@@ -164,8 +183,8 @@ def _operation(args) -> dict:
     return operation
 
 
-COMMANDS = {"card": _card, "demo": _demo, "loop": _loop, "remove": _remove, "teach": _teach, "trial": _trial,
-            "verify": _verify}
+COMMANDS = {"build": _build, "card": _card, "demo": _demo, "loop": _loop, "remove": _remove, "teach": _teach,
+            "trial": _trial, "verify": _verify}
 
 if __name__ == "__main__":
     sys.exit(main())

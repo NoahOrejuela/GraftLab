@@ -34,6 +34,12 @@ SCHEMA = {
     "eval": {"adapter": TEXT, "decode": TEXT, "device": TEXT, "batch_size": WHOLE, "max_new_tokens": WHOLE},
 }
 OPTIONAL = ("removal", "teach", "loop")
+BUILD_SCHEMA = {   # for `graftlab build`, whose file is not a task: nothing in it is scored or gated
+    "model": {"name": TEXT, "base": TEXT},
+    "lessons": {"per_part": WHOLE, "max_tokens": WHOLE, "seed": WHOLE},
+    "train": {"rank": WHOLE, "learning_rate": NUMBER, "epochs": WHOLE, "batch_size": WHOLE, "targets": TEXTS},
+    "run": {"device": TEXT, "batch_size": WHOLE, "wide": FLAG},
+}
 LOOP_SEARCH = {"widths": "wholes", "start_every": WHOLE, "passes": WHOLE, "strengths": "numbers", "parts": TEXTS,
                "max_loops": WHOLE, "trials": WHOLE}
 OPTIONAL_KEYS = {"eval": {"wide": FLAG}, "loop": LOOP_SEARCH | {"ranges": "loops"}}
@@ -47,6 +53,19 @@ SHARES = {("gate", k) for k in ("confidence", "single_look_confidence", "pooled_
 def load(path: str | Path) -> dict:
     with open(path, "rb") as f:
         return validate(tomllib.load(f))
+
+
+def load_build(path: str | Path) -> dict:
+    """A build file, or ConfigError with every problem found."""
+    with open(path, "rb") as f:
+        cfg = tomllib.load(f)
+    problems = _shape_problems(cfg, BUILD_SCHEMA)
+    if not problems:
+        problems = [f"{section}.{key} must be above 0" for section, values in cfg.items() for key, value in values.items()
+                    if key not in ("seed", "wide") and not value]
+    if problems:
+        raise ConfigError(problems)
+    return cfg
 
 
 def validate(cfg: dict) -> dict:
@@ -138,9 +157,9 @@ def _is(kind: str, value) -> bool:
     raise AssertionError(kind)
 
 
-def _shape_problems(cfg: dict) -> list[str]:
-    out = [f"unknown section [{s}]" for s in cfg if s not in SCHEMA]
-    for section, keys in SCHEMA.items():
+def _shape_problems(cfg: dict, schema: dict = SCHEMA) -> list[str]:
+    out = [f"unknown section [{s}]" for s in cfg if s not in schema]
+    for section, keys in schema.items():
         found = cfg.get(section)
         if found is None and section in OPTIONAL:
             continue

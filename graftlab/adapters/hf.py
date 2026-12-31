@@ -49,7 +49,7 @@ class Adapter(adapters.Adapter):
     def __init__(self, weights, folder=None, settings=None):
         if folder is None or not (folder / "config.json").exists():
             raise GraftLabError("a transformers model needs a folder with config.json, weights and tokenizer")
-        self.settings = settings
+        self.settings, self.system = settings, None   # `system` is a text the model is given before every prompt
         self.device = torch.device(settings["device"])
         if self.device.type not in ("cpu", best_device()):
             raise GraftLabError(f"PyTorch {torch.__version__} finds no {self.device.type} device on this machine")
@@ -297,10 +297,13 @@ class Adapter(adapters.Adapter):
 
     def _encode(self, prompt):
         if self.tokenizer.chat_template:
-            text = self.tokenizer.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False,
+            told = [{"role": "system", "content": self.system}] if self.system else []
+            text = self.tokenizer.apply_chat_template([*told, {"role": "user", "content": prompt}], tokenize=False,
                                                       add_generation_prompt=True, enable_thinking=False)
             tokens = self.tokenizer(text, add_special_tokens=False, return_tensors="pt").input_ids
         else:
+            if self.system:
+                raise GraftLabError("the model has no chat template, so it cannot be told anything before a prompt")
             tokens = self.tokenizer(prompt, return_tensors="pt").input_ids
         if not tokens.numel():
             raise GraftLabError("the tokenizer turned a prompt into nothing")

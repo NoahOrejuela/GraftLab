@@ -75,7 +75,7 @@ def export(run: Run, folder: str | Path, edit_id: str | None = None) -> Path:
     found = status(run, edit_id)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    stem = f"{_safe(run.cfg['task']['model'])}-GraftLab-{_safe(run.cfg['task']['name'])}-v"
+    stem = f"{safe_name(run.cfg['task']['model'])}-GraftLab-{safe_name(run.cfg['task']['name'])}-v"
     version = 1
     while any(folder.glob(f"{stem}{version}")) or any(folder.glob(f"{stem}{version}-{cards.TAG}")):
         version += 1
@@ -86,17 +86,9 @@ def export(run: Run, folder: str | Path, edit_id: str | None = None) -> Path:
     partial = folder / f".{name}.partial"
     shutil.rmtree(partial, ignore_errors=True)
     partial.mkdir()
-    settings = {}
-    for file in companions(run.base_path):
-        if file.name == "config.json":
-            settings = json.loads(file.read_text(encoding="utf-8"))
-        else:
-            shutil.copy2(file, partial / file.name)
     label = cards.VERIFIED if found["verified"] else cards.TAG
-    checkpoint.save(weights, partial / "model.safetensors", {"format": "pt", "name": name, "graftlab_status": label})
     want = edit["body"]["check"]["state_hash"]
-    if checkpoint.load(partial / "model.safetensors").rehash() != want:
-        raise GraftLabError("the exported file does not match the scored model")
+    settings = lay_out(partial, run.base_path, weights, want, name, label)
     report = found | {"name": name, "status": label, "edit": edit_id, "state_hash": want, "base_hash": edit["base"],
                       "ops": edit["body"]["ops"], "scores": _scores(run, edit_id), "ledger_head": run.ledger.head()}
     record = run.ledger.append("export", report, edit=edit_id, base=edit["base"], parents=[edit["id"]])
@@ -107,6 +99,20 @@ def export(run: Run, folder: str | Path, edit_id: str | None = None) -> Path:
     cards.write(partial, cards.with_base_folder(operation, checkpoint.folder_of(run.base_path)), replace=True)
     partial.rename(folder / name)
     return folder / name
+
+
+def lay_out(folder: Path, base: Path, weights: checkpoint.Weights, want: str, name: str, label: str) -> dict:
+    """Write the weights, read them back to check them, and copy what the base came with. Returns the base's config."""
+    settings = {}
+    for file in companions(base):
+        if file.name == "config.json":
+            settings = json.loads(file.read_text(encoding="utf-8"))
+        else:
+            shutil.copy2(file, folder / file.name)
+    checkpoint.save(weights, folder / "model.safetensors", {"format": "pt", "name": name, "graftlab_status": label})
+    if checkpoint.load(folder / "model.safetensors").rehash() != want:
+        raise GraftLabError("the file on disk does not hold the weights that were meant to be written")
+    return settings
 
 
 def verify(folder: str | Path) -> dict:
@@ -151,5 +157,5 @@ def _scores(run: Run, edit_id: str) -> list[dict]:
     return rows
 
 
-def _safe(text: str) -> str:
+def safe_name(text: str) -> str:
     return "".join(c if c.isalnum() or c in "._-" else "-" for c in text.split("/")[-1]).strip(".-") or "model"

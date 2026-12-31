@@ -88,7 +88,8 @@ class Trainee(hf.Adapter):
 
     def _logs(self, lesson):
         tokens = lesson["tokens"].to(self.device)
-        logits = self.model(input_ids=tokens, use_cache=False).logits[0, lesson["start"]:-1]
+        counted = tokens.shape[1] - lesson["start"]   # a long prompt times a real vocabulary would fill the memory
+        logits = self.model(input_ids=tokens, use_cache=False, logits_to_keep=counted).logits[0, -counted:-1]
         return functional.log_softmax(logits.float(), dim=-1)
 
     def grow(self, names: Sequence[str], rank: int, seed: int) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
@@ -155,8 +156,7 @@ def heal(base: Weights, edited: Weights, folder: Path, settings: dict, options: 
         after = average()
         tensors = {}
         if after < before:
-            tensors = {name: _merge(name, edited[name], down, up) for name, (down, up) in pairs.items()}
-            tensors = {name: t for name, t in tensors.items() if t.digest != edited[name].digest}
+            tensors = merged(edited, pairs)
     finally:
         model.close()
     generations = 2 * len(task) + len(protected) + len(general)
@@ -198,48 +198,69 @@ def teach(base: Weights, folder: Path, settings: dict, options: dict, names: Seq
         before = measure()
         say(f"before: {_line(before)}")
         pairs = model.grow(names, options["rank"], seed)
-        weights = [t for pair in pairs.values() for t in pair]
-        optimizer = torch.optim.AdamW(weights, lr=options["learning_rate"], weight_decay=0.0)
-        order = [x for _ in range(options["epochs"]) for x in rng.sample(range(len(train)), len(train))]
-        batches = [order[i:i + size] for i in range(0, len(order), size)]
-        warm, start = max(1, len(batches) // 20), 0
-        if saved and saved.exists():
-            state = torch.load(saved, map_location=model.device, weights_only=True)
-            with torch.no_grad():
-                for mine, theirs in zip(weights, state["weights"], strict=True):
-                    mine.copy_(theirs)
-            optimizer.load_state_dict(state["optimizer"])
-            start = state["step"]
-            say(f"going on from step {start}")
-        for step in range(start, len(batches)):
-            for group in optimizer.param_groups:
-                group["lr"] = options["learning_rate"] * min((step + 1) / warm, (len(batches) - step) / (len(batches) - warm + 1))
-            with torch.enable_grad():
-                rows = sorted((train[i] for i in batches[step]), key=lambda row: len(row[0]))   # so little is filled up
-                for i in range(0, len(rows), AT_ONCE):
-                    (model.lesson_loss(rows[i:i + AT_ONCE])[0] / len(rows)).backward()
-                (options["keep"] * model.distance(kept[step % len(kept)])).backward()
-            if not torch.isfinite(torch.nn.utils.clip_grad_norm_(weights, 1.0)):
-                raise GraftLabError("teaching diverged; lower teach.learning_rate")
-            optimizer.step()
-            optimizer.zero_grad()
-            if (step + 1) % SAVE_EVERY == 0:
-                say(f"step {step + 1} of {len(batches)}: {_line(measure())}")
-                if saved:
-                    partial = saved.with_suffix(".partial")
-                    torch.save({"step": step + 1, "weights": [t.detach() for t in weights],
-                                "optimizer": optimizer.state_dict()}, partial)
-                    partial.replace(saved)
+
+        def push(step: int, places: list[int]) -> None:
+            rows = sorted((train[i] for i in places), key=lambda row: len(row[0]))   # so little is filled up
+            for i in range(0, len(rows), AT_ONCE):
+                (model.lesson_loss(rows[i:i + AT_ONCE])[0] / len(rows)).backward()
+            (options["keep"] * model.distance(kept[step % len(kept)])).backward()
+
+        steps = fit(pairs, len(train), options, rng, push, saved, lambda: _line(measure()), say, "teach")
         after, tensors = measure(), {}
         say(f"after: {_line(after)}")
         if after["loss"] < before["loss"]:
-            tensors = {name: _merge(name, base[name], down, up) for name, (down, up) in pairs.items()}
-            tensors = {name: t for name, t in tensors.items() if t.digest != base[name].digest}
+            tensors = merged(base, pairs)
     finally:
         model.close()
     return tensors, {"lessons": {"taught": len(train), "copied": len(kept)}, "held_back": len(check), "before": before,
-                     "after": after, "steps": len(batches), "matrices": len(names),
+                     "after": after, "steps": steps, "matrices": len(names),
                      "generations": len(protected) + len(general)}
+
+
+def fit(pairs: dict[str, tuple[torch.Tensor, torch.Tensor]], count: int, options: dict, rng: random.Random,
+        push: Callable[[int, list[int]], None], saved: Path | None, progress: Callable[[], str],
+        say: Callable[[str], None], section: str, every: int | None = None) -> int:
+    """Train the added matrices on `count` lessons and return the number of steps. `push` adds up one batch's slopes.
+
+    `saved` is a file for progress, written after `every` steps. A call with the same arguments picks up from it.
+    """
+    every = every or SAVE_EVERY
+    weights, size = [t for pair in pairs.values() for t in pair], options["batch_size"]
+    optimizer = torch.optim.AdamW(weights, lr=options["learning_rate"], weight_decay=0.0)
+    order = [x for _ in range(options["epochs"]) for x in rng.sample(range(count), count)]
+    batches = [order[i:i + size] for i in range(0, len(order), size)]
+    warm, start = max(1, len(batches) // 20), 0
+    if saved and saved.exists():
+        state = torch.load(saved, map_location=weights[0].device, weights_only=True)
+        with torch.no_grad():
+            for mine, theirs in zip(weights, state["weights"], strict=True):
+                mine.copy_(theirs)
+        optimizer.load_state_dict(state["optimizer"])
+        start = state["step"]
+        say(f"going on from step {start}")
+    for step in range(start, len(batches)):
+        for group in optimizer.param_groups:
+            group["lr"] = options["learning_rate"] * min((step + 1) / warm, (len(batches) - step) / (len(batches) - warm + 1))
+        with torch.enable_grad():
+            push(step, batches[step])
+        if not torch.isfinite(torch.nn.utils.clip_grad_norm_(weights, 1.0)):
+            raise GraftLabError(f"training diverged; lower {section}.learning_rate")
+        optimizer.step()
+        optimizer.zero_grad()
+        if (step + 1) % every == 0:
+            say(f"step {step + 1} of {len(batches)}: {progress()}")
+            if saved:
+                partial = saved.with_suffix(".partial")
+                torch.save({"step": step + 1, "weights": [t.detach() for t in weights],
+                            "optimizer": optimizer.state_dict()}, partial)
+                partial.replace(saved)
+    return len(batches)
+
+
+def merged(base: Weights, pairs: dict[str, tuple[torch.Tensor, torch.Tensor]]) -> dict[str, Tensor]:
+    """The matrices that training changed, at full precision."""
+    tensors = {name: _merge(name, base[name], down, up) for name, (down, up) in pairs.items()}
+    return {name: t for name, t in tensors.items() if t.digest != base[name].digest}
 
 
 def blend(old: Tensor, new: Tensor, strength: float) -> Tensor:

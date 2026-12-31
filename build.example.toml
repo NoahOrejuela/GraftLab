@@ -1,0 +1,24 @@
+# Settings for `graftlab build`, which makes a model of your own from a base model, a soul.md and a guidelines.md.
+# The numbers are starting points. docs/building.md says what they were tried on.
+
+[model]
+name = "my-assistant"       # the new model's name; -In-Dev is added to it
+base = "Qwen3.5-0.8B"       # what the base is called on the cards
+
+[lessons]
+per_part = 5                # messages the base writes about each part of the documents, for each of three kinds
+max_tokens = 256            # longest answer to learn from
+seed = 0
+
+[train]
+rank = 16
+learning_rate = 2e-4
+epochs = 3                  # an upper limit: the point that does best on the held-back lessons is kept
+batch_size = 8
+targets = ["model.*layers.*.mlp.*_proj.weight", "model.*layers.*.self_attn.*_proj.weight",
+           "model.*layers.*.linear_attn.*proj*.weight"]
+
+[run]
+device = "auto"             # auto, cuda, mps or cpu
+batch_size = 8              # prompts of equal length answered at once
+wide = false                # true runs the model in 32 bits: twice the memory, and several times faster on most CPUs
