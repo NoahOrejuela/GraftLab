@@ -20,6 +20,7 @@ from . import canonical, cards, checkpoint, dtypes
 from .errors import GraftLabError
 from .export import lay_out, safe_name
 from .scoring import is_degenerate, plain
+from .splits import read_rows
 
 PLAN, PROMPTS, LESSONS, REPLIES = "build.json", "prompts.jsonl", "lessons.jsonl", "replies.jsonl"
 UNTESTED = "Alignment and safety were not tested. For a built model that is done outside GraftLab, by whoever builds it"
@@ -87,7 +88,7 @@ def run_build(cfg: dict, model: Path, documents: Path, folder: Path, writer: Pat
             _write_lessons(folder, builder, told, texts, own, cfg["lessons"], "writer" if writer else "documents", say)
         finally:
             builder.close()
-    rows = _checked(_rows(folder / LESSONS))   # taken as it stands, so a person can change it
+    rows = _checked(read_rows(folder / LESSONS))   # taken as it stands, so a person can change it
     del author
     lessons, held = ([x for x in rows if bool(x.get("held_back")) is back] for back in (False, True))
     if not held or len(rows) < FEWEST:
@@ -145,7 +146,7 @@ def read(folder: Path) -> tuple[dict[str, str], dict[str, list[dict]]]:
             raise GraftLabError(f"{folder} needs a {name}.md that is not empty")
     for name, keys in (("prompts", {"prompt"}), ("examples", {"prompt", "answer"})):
         file = found.get(f"{name}.jsonl")
-        own[name] = _rows(file) if file else []
+        own[name] = read_rows(file) if file else []
         for number, row in enumerate(own[name], 1):
             if not isinstance(row, dict) or not all(isinstance(row.get(k), str) and row[k].strip() for k in keys):
                 raise GraftLabError(f"{name}.jsonl, item {number}: needs {' and '.join(sorted(keys))} as text")
@@ -212,9 +213,9 @@ def _write_lessons(folder: Path, builder, told: str, texts: dict, own: dict, set
     say(f"the documents take {builder.fits(told, EVERYDAY, limit)} tokens")
     if not (folder / PROMPTS).exists():
         _write(folder / PROMPTS, _prompts(builder, texts, own, settings, say))
-    prompts, partial = _rows(folder / PROMPTS), file.with_suffix(".partial")
+    prompts, partial = read_rows(folder / PROMPTS), file.with_suffix(".partial")
     builder.fits(told, [x["prompt"] for x in prompts], limit)
-    rows = _rows(partial) if partial.exists() else []
+    rows = read_rows(partial) if partial.exists() else []
     for start in range(len(rows), len(prompts), AT_ONCE):
         chunk = prompts[start:start + AT_ONCE]
         answers = builder.reply([x["prompt"] for x in chunk], limit, told)
@@ -300,17 +301,6 @@ def _operation(cfg, name, base, built, tensors, hashes, writer, rows, report, br
 
 
 # Files
-
-def _rows(file: Path) -> list:
-    rows = []
-    for number, line in enumerate(file.read_text(encoding="utf-8-sig").split("\n"), 1):
-        if line.strip():
-            try:
-                rows.append(json.loads(line))
-            except ValueError as error:
-                raise GraftLabError(f"{file.name}, line {number}: not JSON ({error})") from None
-    return rows
-
 
 def _write(file: Path, rows: Sequence[dict]) -> None:
     _replace(file, "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))

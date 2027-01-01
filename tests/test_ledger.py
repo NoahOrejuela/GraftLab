@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from graftlab.errors import LedgerError
@@ -43,6 +44,15 @@ class LedgerTests(unittest.TestCase):
                     self.tamper(f"UPDATE records SET {column} = 'x' WHERE seq = {seq}")
                     with self.assertRaises(LedgerError):
                         self.ledger.verify()
+
+    def test_a_damaged_file_is_named(self):
+        self.ledger.close()
+        raw = self.path.read_bytes()
+        for broken in (b"not a database" * 99, raw[:4096] + b"\xff" * (len(raw) - 4096)):
+            self.path.write_bytes(broken)
+            with self.assertRaises(LedgerError):
+                with closing(Ledger(self.path)) as ledger:
+                    ledger.verify()
 
     def test_removing_or_swapping_records_is_detected(self):
         for sql in ("DELETE FROM records WHERE seq = 1", "DELETE FROM records WHERE seq = 3",

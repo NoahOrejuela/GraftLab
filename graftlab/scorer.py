@@ -7,6 +7,7 @@ Give it its own system user and nobody else can read the items; `isolated` in ea
 
 import json
 import os
+import site
 import subprocess
 import sys
 import traceback
@@ -21,7 +22,8 @@ from .errors import GraftLabError
 PACKAGE = Path(__file__).resolve().parent.parent
 PASSED_ON = ("PATH", "LD_LIBRARY_PATH", "SYSTEMROOT", "OMP_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER",
              "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HSA_OVERRIDE_GFX_VERSION")
-START = "import sys; sys.path.insert(0, sys.argv[1]); from graftlab.scorer import main; main()"
+START = "import site, sys; sys.path.insert(0, sys.argv[1]); [site.addsitedir(p) for p in sys.argv[2:]]; " \
+        "from graftlab.scorer import main; main()"
 
 
 class Scorer:
@@ -44,8 +46,8 @@ class Scorer:
 
     def score(self, **request) -> dict:
         account = {} if self.user is None else {"user": self.user, "group": self.user, "extra_groups": []}
-        done = subprocess.run([sys.executable, "-I", "-B", "-c", START, str(PACKAGE)], cwd="/", env=self._env(), text=True,
-                              input=json.dumps(request | {"folder": str(self.folder.resolve())}),
+        done = subprocess.run([sys.executable, "-I", "-B", "-c", START, str(PACKAGE), *self._packages()], cwd="/",
+                              env=self._env(), text=True, input=json.dumps(request | {"folder": str(self.folder.resolve())}),
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **account)
         try:
             answer = json.loads(done.stdout)
@@ -55,6 +57,11 @@ class Scorer:
             raise GraftLabError(f"the scorer failed: {answer['error']}")
         separate = self.user is not None and self.user != os.getuid()
         return answer | {"env": answer["env"] | {"isolated": separate}}
+
+    def _packages(self) -> list[str]:
+        """Where `pip install --user` put PyTorch, which -I hides. Not for a scorer with its own user: the driver could
+        put code there that reads the hidden items."""
+        return [site.getusersitepackages()] if self.user is None and site.ENABLE_USER_SITE else []
 
     def _env(self) -> dict[str, str]:
         """Little of the caller's environment, and no network use by model libraries."""

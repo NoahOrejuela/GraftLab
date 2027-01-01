@@ -99,7 +99,9 @@ class ToyRuns(unittest.TestCase):
 
     def test_a_loop_is_found_confirmed_and_exported(self):
         weights = weak(0.6)
-        run, result = self.run_it(weights, task({"ranges": [self.both(2)]}, kl_budget=0.5))
+        cfg = task({"ranges": [self.both(2)]}, kl_budget=0.5)
+        cfg["task"]["target"] = 0.7   # in reach, so that it can be verified
+        run, result = self.run_it(weights, cfg)
         self.assertEqual(result["end"], "confirmed", self.lines)
         self.assertEqual(result["loops"], [Loop(0, 1, 2, 1.0, 1.0)])
         self.assertEqual({op["op"] for op in run.kept()["body"]["ops"]}, {"delta"})

@@ -85,6 +85,13 @@ class FromARun(CardCase):
 
 
 class FromOutside(CardCase):
+    def test_a_base_with_another_models_operation_is_noted(self):
+        operation = {"format": cards.FORMAT, "name": "x", "goal": "g", "base": {"name": "b"}, "changes": [{"summary": "s"}],
+                     "procedure": [{"action": "a", "summary": "s"}]}
+        (self.folder / cards.OPERATION).write_text(json.dumps(operation))
+        found = cards.with_base_folder(cards.from_text(json.dumps(operation)), self.folder)   # one that states no limits
+        self.assertIn("was left out", found["limits"][0])
+
     def test_the_documented_example_can_be_piped_in(self):
         done = self.command("-", self.folder / "model", pipe=EXAMPLE)
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -7,7 +7,7 @@ import json
 import shutil
 from pathlib import Path
 
-from . import cards, checkpoint, edits
+from . import cards, checkpoint, edits, stats
 from .errors import GraftLabError, Refused
 from .harness import Run
 from .ledger import verify_copy
@@ -44,6 +44,10 @@ def status(run: Run, edit_id: str) -> dict:
                 f"protected.{name}" in failed
             benchmarks[name] = {"result": "missed" if missed else "met", "scoring": result["scoring"]}
         reasons += [f"missed at the final check: {name}" for name in failed]
+        target, right, items = run.cfg["task"]["target"], body["task"]["edited_correct"], body["task"]["n"]
+        if right < stats.exact(target) * items:   # a proven gain is enough to keep an edit, not to verify the model
+            benchmarks["task"]["result"] = "missed"
+            reasons.append(f"below the task's target at the final check: {right} of {items} right, the target is {target:g}")
         kept = run.kept()
         if kept is None or kept["edit"] != edit_id:
             reasons.append("the edit was reverted")
@@ -118,8 +122,9 @@ def lay_out(folder: Path, base: Path, weights: checkpoint.Weights, want: str, na
 def verify(folder: str | Path) -> dict:
     """Check an exported model against the ledger that came with it, and return its export record.
 
-    It proves that the weights, the name and the status are the ones the ledger states, and that no record was changed. It
-    cannot prove who wrote the ledger: someone could make up a whole one.
+    It proves that the weights, the name, the status and the scores are the ones the ledger states, and that no record was
+    changed. It does not read the cards' text or the tokenizer, and cannot prove who wrote the ledger: someone could make
+    up a whole one.
     """
     folder = Path(folder)
     try:
@@ -135,6 +140,12 @@ def verify(folder: str | Path) -> dict:
     if (operation["name"], operation.get("status")) != (said["name"], said["status"]):
         raise GraftLabError(f"the operation file says {operation['name']}, {operation.get('status')}; the ledger says "
                             f"{said['name']}, {said['status']}")
+    hashes = operation["base"].get("hash"), operation.get("result", {}).get("hash")
+    if (operation.get("scores"), operation.get("reasons"), hashes) != \
+            (said["scores"], said["reasons"], (said["base_hash"], said["state_hash"])):
+        raise GraftLabError("the scores, reasons or hashes in the operation file are not the ones in the ledger")
+    if (folder / REPORT).exists() and json.loads((folder / REPORT).read_text(encoding="utf-8")) != said:
+        raise GraftLabError(f"{REPORT} does not say what the ledger says")
     if checkpoint.load(folder).rehash() != said["state_hash"]:
         raise GraftLabError("the weights are not the ones the ledger describes")
     return last

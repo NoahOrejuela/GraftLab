@@ -50,7 +50,7 @@ for hobby research, and for anyone who wants to know what an edit really did.
 - **Healing.** A short LoRA or QLoRA pass wins back what an edit cost, then faces the same gate.
 - **Your own model.** Give it a soul document and guidelines, and it trains a base model to be that assistant. Testing its
   alignment and safety is up to you, outside GraftLab.
-- **Honest labels.** A model that has not met every required benchmark is exported with `In-Dev` in its name.
+- **Honest labels.** A model that has not met its target and every required benchmark is exported with `In-Dev` in its name.
 - **Two cards per model.** A model card says what it is and how it scored. An operation card says what was done to it,
   step by step, including what was tried and dropped.
 - **A light core.** Standard library only. PyTorch and transformers are needed only for real models.
@@ -89,8 +89,7 @@ was in the lessons.
   other 220. [Teach a skill](docs/teaching.md) has the detail.
 - **It carries over, up to a point.** Longer numbers, new wordings and division also got better. Three by three digit
   products and multi-step sums still trail the 9B, and word problems did not improve. This is one run on one model.
-- **The edited model is In-Dev.** No alignment benchmark was chosen for it.
-  [Get the weights](models/README.md).
+- **The edited model is In-Dev.** No alignment benchmark was chosen for it. Its weights are not in this repository.
 
 Smaller trials are written up under [direction removal](docs/direction-removal.md) and [healing](docs/healing.md).
 

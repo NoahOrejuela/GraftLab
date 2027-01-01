@@ -13,13 +13,14 @@ from tests.stubs import judge
 
 
 class Planted(unittest.TestCase):
-    def start(self, kind, seed, dose_rule="smallest", **localize):
+    def start(self, kind, seed, dose_rule="smallest", target=0.99, **localize):
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
         self.folder = Path(holder.name)
         weights, planted = bench.model(kind, seed)
         checkpoint.save(weights, self.folder / "model.safetensors")
         task = bench.task()
+        task["task"]["target"] = target
         task["localize"] |= {"dose_rule": dose_rule, **localize}
         run = Run.create(self.folder / "run", task, self.folder / "model.safetensors", bench.items(seed=seed))
         self.addCleanup(run.close)
@@ -28,7 +29,7 @@ class Planted(unittest.TestCase):
     def test_a_planted_fault_is_found_and_the_repair_confirmed(self):
         for seed in (0, 1):
             with self.subTest(seed=seed):
-                run, planted = self.start("planted", seed)
+                run, planted = self.start("planted", seed, target=0.45)   # in reach, so that it can be verified
                 result = run_autopilot(run)
                 self.assertEqual(result["end"], "confirmed")
                 masked = {(op["layer"], u) for op in run.kept()["body"]["ops"] for u in op["ids"]}

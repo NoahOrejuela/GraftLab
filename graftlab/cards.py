@@ -79,7 +79,7 @@ def with_base_folder(operation: dict, base: Path) -> dict:
         return with_earlier(operation, _parse(file.read_text(encoding="utf-8")))
     except (GraftLabError, UnicodeDecodeError) as error:
         note = f"The base model came with an operation file that was left out: {error}."
-        return operation | {"limits": [*operation["limits"], note]}
+        return operation | {"limits": [*operation.get("limits", []), note]}
 
 
 def check(operation) -> dict:
@@ -256,7 +256,7 @@ def _procedure(records: list[dict], by_id: dict[str, dict], edit: dict) -> list[
             action, details = "Rank", body | {"settings": cfg["localize"]}
             says = f"ranked the {cfg['localize']['unit_kind']} by {body['method']} and kept " \
                    f"{len(body['units'])} candidates"
-        elif kind == "search" and "loop" in cfg:
+        elif kind == "search" and "original" in body:   # a task file may hold [loop] and [removal]; only one was used
             trials, closed = body["trials"], body.get("closed")
             action, details = "Search", {"settings": cfg["loop"], "original": body["original"], "closed": closed}
             says = f"tried running layers again in {_count(len(trials), 'way')}, on dev prompts"

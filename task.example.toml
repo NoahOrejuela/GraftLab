@@ -7,7 +7,7 @@ name = "math"
 model = "Qwen3.5-9B"
 goal = "improve"            # only "improve" is built so far
 suite = "example-suite"
-target = 0.60               # held-out score at which the task counts as met
+target = 0.60               # score at which the task counts as met; a model below it at the final check is In-Dev
 protected = ["general_qa", "code", "instruction_following", "math"]   # behaviors an edit must not harm
 
 [gate]

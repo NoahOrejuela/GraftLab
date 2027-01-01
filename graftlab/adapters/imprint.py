@@ -9,11 +9,11 @@ import random
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-import torch
-
 from ..checkpoint import Tensor, Weights
 from ..errors import GraftLabError
-from . import hf, lora
+from . import hf, lora   # before torch: it says what to install when that is missing
+
+import torch
 
 SAVE_EVERY = 10   # training steps between looks at the held-back lessons, and saves; a step can take a minute on a CPU
 
