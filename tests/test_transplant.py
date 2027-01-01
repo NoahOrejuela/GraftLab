@@ -218,6 +218,30 @@ class Planting(Case):
 
 
 @unittest.skipUnless(READY, "PyTorch and transformers are not installed")
+class SameDonor(Case):
+    def test_neurons_of_an_identical_model_come_through_unchanged(self):
+        """With the model as its own donor, a candidate has to be the neuron it says it is, at its own strength."""
+        path = make(self.folder / "m")
+        model = lora.Trainee(checkpoint.load(path), path, SETTINGS, four_bit=False)
+        model.model.float()
+        prompts = [a + b + c for a in LETTERS[:20] for b in LETTERS[20:30] for c in LETTERS[30:34]]
+        rows = [model.spell({"prompt": p, "answer": p[0]}) for p in prompts]
+        seen = transplant.Reading(model, rows, [model._encode(p)[0].tolist() for p in self.PROMPTS], 0)
+        found, fits = transplant.search(donor.Donor(path), seen, 8, 0)
+        self.assertEqual([fit["layer"] for fit in fits], [0, 1, 2, 3])
+        for one in found["real"]:
+            mlp = seen.layers[one.layer][1]
+            for i, (layer, expert, n) in enumerate(one.origin[:8]):
+                self.assertEqual((layer, expert), (one.layer, None))
+                self.assertGreater(float(one.match[i]), 0.97)
+                for mine, own in ((one.gate[i], mlp.gate_proj.weight[n]), (one.up[i], mlp.up_proj.weight[n]),
+                                  (one.down[i], mlp.down_proj.weight[:, n])):
+                    self.assertLess(float((mine - own).norm() / own.norm()), 0.1)
+        for one in found["scrambled"]:
+            self.assertLess(float(one.match[:8].abs().max()), 0.9)
+
+
+@unittest.skipUnless(READY, "PyTorch and transformers are not installed")
 class Maps(unittest.TestCase):
     def test_a_neuron_of_a_rotated_copy_comes_back_as_it_was(self):
         """If the large model held the small one's states, turned and padded, the maps have to undo exactly that."""
