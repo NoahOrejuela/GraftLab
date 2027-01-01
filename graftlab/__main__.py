@@ -1,4 +1,4 @@
-"""Command line: python3 -m graftlab build | card | demo | loop | remove | teach | trial | verify"""
+"""Command line: python3 -m graftlab build | card | compact | demo | loop | remove | teach | trial | verify"""
 
 import argparse
 import json
@@ -9,6 +9,7 @@ from pathlib import Path
 from . import bench, cards, checkpoint, config
 from .autopilot import run_autopilot
 from .building import run_build
+from .compact import carried, choose, compact, read_scores
 from .errors import GraftLabError
 from .export import LEDGER, export
 from .export import verify as verify_export
@@ -32,6 +33,15 @@ def main() -> int:
     build.add_argument("--writer", type=Path, help="the folder of a larger model that writes the lessons; the base model "
                                                    "writes its own if left out")
     build.add_argument("--lessons-only", action="store_true", help="stop when the lessons are written, so you can read them")
+    small = commands.add_parser("compact", help="leave out the experts of a GGUF model that your kind of work uses least")
+    small.add_argument("model", type=Path, help="the GGUF file that holds the experts; the first one, if there are more")
+    small.add_argument("target", type=Path, help="the new GGUF file")
+    small.add_argument("keep", type=int, help="how many experts to keep in each layer")
+    small.add_argument("scores", type=Path, nargs="+", help="what each expert contributes, as tools/expert-probe writes it")
+    small.add_argument("--weight", action="append", default=[], metavar="KIND=NUMBER",
+                       help="how much a kind of text counts; 1 for each if none is given")
+    small.add_argument("--protect", action="append", default=[], metavar="KIND=SHARE",
+                       help="keep this kind's busiest experts first, until they do this share of its work")
     demo = commands.add_parser("demo", help="plant a fault in a tiny model, then find and repair it")
     demo.add_argument("folder", type=Path, help="a new folder for the model, the run and the export")
     demo.add_argument("--kind", choices=bench.KINDS, default="planted")
@@ -88,6 +98,24 @@ def _build(args) -> int:
     if "model" in result:
         print(f"written to {result['model']}")
     return 0
+
+
+def _compact(args) -> int:
+    scores = read_scores(*args.scores)
+    protect = _numbers(args.protect)
+    kept = choose(scores, _numbers(args.weight) or dict.fromkeys(scores, 1.0), args.keep, protect)
+    done = compact(args.model, args.target, kept, _tell)
+    for kind, share in carried(scores, kept).items():
+        print(f"{kind}: the kept experts did {share:.1%} of the work")
+    print(json.dumps(done))
+    return 0
+
+
+def _numbers(pairs: list[str]) -> dict[str, float]:
+    try:
+        return {kind: float(number) for kind, number in (pair.rsplit("=", 1) for pair in pairs)}
+    except ValueError:
+        raise GraftLabError("write --weight and --protect as KIND=NUMBER") from None
 
 
 def _demo(args) -> int:
@@ -183,8 +211,8 @@ def _operation(args) -> dict:
     return operation
 
 
-COMMANDS = {"build": _build, "card": _card, "demo": _demo, "loop": _loop, "remove": _remove, "teach": _teach,
-            "trial": _trial, "verify": _verify}
+COMMANDS = {"build": _build, "card": _card, "compact": _compact, "demo": _demo, "loop": _loop, "remove": _remove,
+            "teach": _teach, "trial": _trial, "verify": _verify}
 
 if __name__ == "__main__":
     sys.exit(main())

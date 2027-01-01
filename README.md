@@ -130,6 +130,7 @@ flowchart LR
 |---|---|
 | `python3 -m graftlab demo FOLDER` | Plants a fault in a tiny model, then finds and repairs it. |
 | `python3 -m graftlab trial MODEL FOLDER` | Checks that a real model runs on your machine, then damages and repairs a copy. |
+| `python3 -m graftlab compact MODEL TARGET KEEP SCORES` | Leaves out the experts of a mixture-of-experts GGUF model that your kind of work uses least. |
 | `python3 -m graftlab loop TASK MODEL ITEMS FOLDER` | Runs some of a model's layers more than once, where that helps a task. |
 | `python3 -m graftlab remove TASK MODEL ITEMS FOLDER` | Finds and removes the direction behind a behavior. |
 | `python3 -m graftlab teach TASK MODEL ITEMS FOLDER` | Trains a model on answers you know are right, and keeps the rest as it was. |
@@ -147,6 +148,7 @@ flowchart LR
 | [Healing an edit](docs/healing.md) | LoRA and QLoRA, a worked result |
 | [Teach a skill](docs/teaching.md) | Writing the lessons, a worked result, limits |
 | [Build your own model](docs/building.md) | From a soul document and guidelines to a model, reading the lessons, testing it elsewhere |
+| [Make a mixture-of-experts model smaller](docs/compacting.md) | Measuring experts, leaving some out, protecting refusals |
 | [Loop some layers](docs/looping.md) | Making a looped transformer, one loop or several, a worked result, limits |
 | [Model and operation cards](docs/operation-cards.md) | What each export says about itself, and describing work done outside a run |
 | [`task.example.toml`](task.example.toml), [`build.example.toml`](build.example.toml) | Every setting, explained in place |
