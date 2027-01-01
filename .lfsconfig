@@ -1,0 +1,3 @@
+# A plain clone skips the model files. models/README.md says how to get them.
+[lfs]
+	fetchexclude = models/**
