@@ -173,6 +173,27 @@ def teach(base: Weights, folder: Path, settings: dict, options: dict, names: Seq
     """
     model, rng = Trainee(base, folder, settings, four_bit=False), random.Random(seed)
     try:
+        course = Course(model, options, rng, lessons, protected, general)
+        before = course.measure()
+        say(f"before: {line(before)}")
+        pairs = model.grow(names, options["rank"], seed)
+        steps = fit(pairs, len(course.train), options, rng, course.push, saved, lambda: line(course.measure()), say, "teach")
+        after, tensors = course.measure(), {}
+        say(f"after: {line(after)}")
+        if after["loss"] < before["loss"]:
+            tensors = merged(base, pairs)
+    finally:
+        model.close()
+    return tensors, course.counts() | {"before": before, "after": after, "steps": steps, "matrices": len(names),
+                                       "generations": len(protected) + len(general)}
+
+
+class Course:
+    """Lessons to learn from known answers, and texts on which to go on copying the model as it is now."""
+
+    def __init__(self, model: Trainee, options: dict, rng: random.Random, lessons: Sequence[dict], protected: Sequence[dict],
+                 general: Sequence[dict]):
+        self.model, self.options = model, options
         if model.device.type == "cpu":   # few CPUs multiply 16-bit floats quickly, and the result is rounded only once
             model.model.float()
         copied = []
@@ -182,39 +203,29 @@ def teach(base: Weights, folder: Path, settings: dict, options: dict, names: Seq
         rng.shuffle(copied)
         lessons = rng.sample(lessons, len(lessons))
         hidden = max(1, min(len(lessons) // HELD_BACK, 200))
-        check, train = [[model.spell(item) for item in part] for part in (lessons[:hidden], lessons[hidden:])]
-        kept_check, kept = copied[::HELD_BACK], [x for i, x in enumerate(copied) if i % HELD_BACK]
-        if not train or not kept:
+        self.check, self.train = [[model.spell(item) for item in part] for part in (lessons[:hidden], lessons[hidden:])]
+        self.kept_check, self.kept = copied[::HELD_BACK], [x for i, x in enumerate(copied) if i % HELD_BACK]
+        if not self.train or not self.kept:
             raise GraftLabError("there are too few items to teach with")
-        size = options["batch_size"]
 
-        def measure() -> dict[str, float]:
-            with torch.inference_mode():
-                rows = [model.lesson_loss(check[i:i + size]) for i in range(0, len(check), size)]
-                return {"loss": sum(float(loss) for loss, _ in rows) / len(check),
-                        "right": sum(right for _, right in rows) / len(check),
-                        "distance": sum(float(model.distance(x)) for x in kept_check) / len(kept_check)}
+    def counts(self) -> dict:
+        return {"lessons": {"taught": len(self.train), "copied": len(self.kept)}, "held_back": len(self.check)}
 
-        before = measure()
-        say(f"before: {_line(before)}")
-        pairs = model.grow(names, options["rank"], seed)
+    def measure(self) -> dict[str, float]:
+        """On what is held back: the loss, the share answered exactly right, and the distance from the original."""
+        size = self.options["batch_size"]
+        with torch.inference_mode():
+            rows = [self.model.lesson_loss(self.check[i:i + size]) for i in range(0, len(self.check), size)]
+            return {"loss": sum(float(loss) for loss, _ in rows) / len(self.check),
+                    "right": sum(right for _, right in rows) / len(self.check),
+                    "distance": sum(float(self.model.distance(x)) for x in self.kept_check) / len(self.kept_check)}
 
-        def push(step: int, places: list[int]) -> None:
-            rows = sorted((train[i] for i in places), key=lambda row: len(row[0]))   # so little is filled up
-            for i in range(0, len(rows), AT_ONCE):
-                (model.lesson_loss(rows[i:i + AT_ONCE])[0] / len(rows)).backward()
-            (options["keep"] * model.distance(kept[step % len(kept)])).backward()
-
-        steps = fit(pairs, len(train), options, rng, push, saved, lambda: _line(measure()), say, "teach")
-        after, tensors = measure(), {}
-        say(f"after: {_line(after)}")
-        if after["loss"] < before["loss"]:
-            tensors = merged(base, pairs)
-    finally:
-        model.close()
-    return tensors, {"lessons": {"taught": len(train), "copied": len(kept)}, "held_back": len(check), "before": before,
-                     "after": after, "steps": steps, "matrices": len(names),
-                     "generations": len(protected) + len(general)}
+    def push(self, step: int, places: list[int]) -> None:
+        """Add up the slopes of one batch."""
+        rows = sorted((self.train[i] for i in places), key=lambda row: len(row[0]))   # so little is filled up
+        for i in range(0, len(rows), AT_ONCE):
+            (self.model.lesson_loss(rows[i:i + AT_ONCE])[0] / len(rows)).backward()
+        (self.options["keep"] * self.model.distance(self.kept[step % len(self.kept)])).backward()
 
 
 def fit(pairs: dict[str, tuple[torch.Tensor, torch.Tensor]], count: int, options: dict, rng: random.Random,
@@ -275,7 +286,7 @@ def libraries() -> dict[str, str]:
     return {name: sys.modules[name].__version__ for name in names if sys.modules.get(name)}
 
 
-def _line(found: dict[str, float]) -> str:
+def line(found: dict[str, float]) -> str:
     return (f"{found['right']:.0%} of held-back lessons right, loss {found['loss']:.3f}, "
             f"distance from the original {found['distance']:.4f}")
 
@@ -302,13 +313,20 @@ def _train(model: Trainee, lessons: list[dict], weights: list[torch.Tensor], opt
 
 def _merge(name: str, old: Tensor, down: torch.Tensor, up: torch.Tensor) -> Tensor:
     """Add the trained part to the full-precision matrix and round once to its stored format."""
-    kind = hf.DTYPES[old.dtype]
-    stored = torch.frombuffer(bytearray(old.data), dtype=kind).view(old.shape)
     down, up = (t.detach().cpu().double() for t in (down, up))
-    healed = (stored.double() + up @ down).to(kind)
-    if not torch.isfinite(healed).all():
-        raise GraftLabError(f"healing {name} gave a value that is not finite")
-    return Tensor(old.dtype, old.shape, healed.contiguous().view(torch.uint8).numpy().astype(numpy.uint8).tobytes())
+    return rounded(name, old, stored(old).double() + up @ down)
+
+
+def stored(tensor: Tensor) -> torch.Tensor:
+    return torch.frombuffer(bytearray(tensor.data), dtype=hf.DTYPES[tensor.dtype]).view(tensor.shape)
+
+
+def rounded(name: str, old: Tensor, value: torch.Tensor) -> Tensor:
+    """New values for a tensor, rounded once to its stored format."""
+    value = value.to(hf.DTYPES[old.dtype])
+    if not torch.isfinite(value).all():
+        raise GraftLabError(f"training {name} gave a value that is not finite")
+    return Tensor(old.dtype, old.shape, value.contiguous().view(torch.uint8).numpy().astype(numpy.uint8).tobytes())
 
 
 def _bitsandbytes():

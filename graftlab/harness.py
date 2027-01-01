@@ -149,7 +149,8 @@ class Run:
         self._need_open()
         self._need("baseline", self.ledger.find("baseline"), "Score the base model first.")
         if any(isinstance(op, dict) and op.get("op") == "replace" for op in ops):
-            raise Refused("replace", "Whole tensors may only come from healing or teaching.", "Call heal or teach.")
+            raise Refused("replace", "Whole tensors may only come from healing, teaching or a transplant.",
+                          "Call heal, teach or transplant.")
         report = self.check_edit(ops)
         name = edits.edit_id(ops)
         if found := self.ledger.find("edit", edit=name):
@@ -166,8 +167,8 @@ class Run:
         healing cannot switch a masked unit back on.
         """
         settings, edit = self.cfg["heal"], self._sound(edit_id)
-        if self.ledger.find("teach", taught=edit_id):
-            raise Refused("heal", "A taught model already copied the base while it learned.")
+        if self.ledger.find("teach", taught=edit_id) or self.ledger.find("transplant", planted=edit_id):
+            raise Refused("heal", "This model already copied the base while it was made.")
         if settings["method"] == "none":
             raise Refused("heal", "This task has heal.method set to none.")
         if self.ledger.find("heal", healed=edit_id):
@@ -222,11 +223,36 @@ class Run:
         saved.unlink(missing_ok=True)
         return record
 
+    def transplant(self, donor: str | Path, say: Callable[[str], None] = lambda _: None) -> dict:
+        """Plant neurons of a larger model of the same family in the base model, and train them there if the task says so.
+
+        The result is a new edit made of whole tensors, and has to pass the same gate. Lessons pick the neurons, and share
+        no prompt with any scored item.
+        """
+        if "transplant" not in self.cfg:
+            raise Refused("transplant", "This task has no [transplant] section.")
+        if found := self.ledger.find("transplant"):
+            return found[0]
+        self._need_open()
+        self._need("baseline", self.ledger.find("baseline"), "Score the base model first.")
+        self._need_edits()
+        self._afford(config.teach_cost(self.cfg))
+        planter = adapters.planter(self.cfg["eval"]["adapter"])
+        tensors, report = planter.transplant(
+            self.base, checkpoint.folder_of(self.base_path), Path(donor), self.cfg["eval"], self.cfg["transplant"],
+            self._trainable(["*"]), self.cfg["pools"]["seed"], self.dev_items("lessons"),
+            [item for pool in self._behavior_pools("dev") for item in self.dev_items(pool)], self.dev_items("kl.dev"),
+            self.folder / "transplant", say)
+        ops = self._replacements(self.base, tensors) if tensors else None
+        return self._made("transplant", "planted", ops, f"neurons from {self.cfg['transplant']['donor']}", ["R1", "R2"],
+                          report | {"trained_on": ["lessons", *self._behavior_pools("dev"), "kl.dev"]},
+                          env=planter.libraries())
+
     def weaken(self, edit_id: str, strength: float) -> dict:
-        """A new edit that goes only this share of the way from the base to a taught model. Trains nothing."""
+        """A new edit that goes only this share of the way from the base to a taught model, or to one with planted neurons. Trains nothing."""
         edit = self._sound(edit_id)
-        if not self.ledger.find("teach", taught=edit_id):
-            raise Refused("weaken", f"{edit_id} is not a taught model.")
+        if not self.ledger.find("teach", taught=edit_id) and not self.ledger.find("transplant", planted=edit_id):
+            raise Refused("weaken", f"{edit_id} is not a taught model, and nothing was planted in it.")
         if isinstance(strength, bool) or not isinstance(strength, (int, float)) or not 0 < strength < 1:
             raise Refused("weaken", "The strength must be between 0 and 1.")
         if found := self.ledger.find("weaken", edit=edit_id, strength=strength):
@@ -367,7 +393,7 @@ class Run:
         """Record a step that makes an edit, and the edit, together: one without the other would block the run for good.
 
         `key` is where the step names its edit. Without `ops` the step made none. The cap on changed weights is for
-        surgery, so it does not apply here: heal.targets and teach.targets say what training may reach.
+        surgery, so it does not apply here: heal.targets, teach.targets and transplant.neurons say what it may reach.
         """
         name = check = None
         if ops:
