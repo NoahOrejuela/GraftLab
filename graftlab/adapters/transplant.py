@@ -8,8 +8,9 @@ pattern, and it takes the place of one of the small model's least used neurons.
 A planted neuron has no router in front of it. Its strength is the one at which it comes closest to what it did in the
 donor, where most tokens never reached it.
 
-The control does the same with scrambled neurons: the same numbers in another order, picked the same way and as strong.
-What they reach as well is not owed to what the donor knows.
+Two comparisons say what a gain is owed to. One does the same with scrambled neurons: the same numbers in another order, each writing with the energy of the
+neuron it was made from, and picked the same way. What they reach as well is not owed to what the donor knows, but to having many neurons to pick from. The other plants
+the donor's own neurons for the task, those that write most where answers are written, without asking which of them help.
 """
 
 import random
@@ -26,11 +27,11 @@ from .lora import Course, Trainee, fit, libraries, line, rounded, stored  # noqa
 
 RIDGES = (1e-3, 1e-2, 1e-1)   # strengths of the pull toward zero to choose from, as a share of the mean variance
 CHECKED = 8                   # one text in this many is kept out of the maps, to see how well they carry over
-SAMPLE = 2600                 # tokens on which each donor neuron is compared
+OTHERS = 1000                 # tokens outside the answers on which a neuron's firing is compared as well
 POOL = 4                      # candidates kept per donor layer, as a multiple of the neurons one layer may take
-LOOKS = 32                    # directions per layer used to find out which layers correspond
 ROWS = 8                      # texts run together while slopes are worked out, which takes memory
 PARTS = ("gate", "up", "down")
+KINDS = ("scrambled", "role", "real")   # the last one is the transplant, the others are what it is compared with
 
 
 @dataclass
@@ -49,8 +50,7 @@ class Found:
     gate: torch.Tensor
     up: torch.Tensor
     down: torch.Tensor
-    effect: torch.Tensor    # the estimated fall in the lessons' loss
-    energy: torch.Tensor    # the mean squared size of what it writes on the lessons
+    score: torch.Tensor     # the estimated fall in the lessons' loss, or for `role` how much more it writes in answers
     match: torch.Tensor     # how closely it fires as it did in the donor, as a correlation
     origin: list            # donor layer, expert, neuron
 
@@ -93,15 +93,16 @@ class Reading:
         def write(layer):
             def hook(_module, _inputs, output):
                 state = output[0] if isinstance(output, tuple) else output
-                if not state.requires_grad:
-                    state.requires_grad_()
-                state.retain_grad()
+                if torch.is_grad_enabled():
+                    if not state.requires_grad:
+                        state.requires_grad_()
+                    state.retain_grad()
                 caught["after", layer] = state
             return hook
 
         hooks = [h for i, (layer, mlp) in enumerate(self.layers)
                  for h in (mlp.register_forward_pre_hook(read(i)), layer.register_forward_hook(write(i)))]
-        by_size = sorted(range(len(self.texts)), key=lambda t: len(self.texts[t]))
+        by_size = sorted(range(len(self.texts)), key=lambda t: (starts[t] is None, len(self.texts[t])))
         try:
             for at in range(0, len(by_size), ROWS):
                 rows = by_size[at:at + ROWS]
@@ -111,7 +112,7 @@ class Reading:
                 places = torch.cat([torch.arange(offsets[t], offsets[t + 1]) for t in rows])
                 asked = [(r, i) for r, t in enumerate(rows) if starts[t] is not None
                          for i in range(starts[t], len(self.texts[t]))]
-                with torch.enable_grad():
+                with torch.set_grad_enabled(bool(asked)):   # a text without an answer needs no slopes, and far less memory
                     last = model.model.model(input_ids=filled.to(model.device), use_cache=False).last_hidden_state
                     if asked:
                         r, i = torch.tensor(asked).T
@@ -126,6 +127,8 @@ class Reading:
                     self.after[i][row] = after.detach()[real][mine].cpu().to(torch.bfloat16)
                     if after.grad is not None:
                         self.slopes[i][useful_row[row[helps]]] = after.grad[real][mine][helps].cpu().float()
+                        after.grad = None
+                last = logits = after = None   # or the next batch is worked out while this one is still held
                 caught.clear()
         finally:
             for hook in hooks:
@@ -171,24 +174,31 @@ def ridge(x: torch.Tensor, y: torch.Tensor, checked: torch.Tensor, center: bool)
     return best[0], 1 - best[1] / spread.clamp(min=1e-9)
 
 
-def search(donor: Donor, seen: Reading, most: int, sample: int, seed: int, say: Callable[[str], None] = lambda _: None,
+def search(donor: Donor, seen: Reading, most: int, seed: int, say: Callable[[str], None] = lambda _: None,
            ) -> tuple[dict[str, list[Found]], list[dict]]:
-    """Read every donor layer once. Returns the best candidates, real and scrambled, and how well each layer fits."""
+    """Read every donor layer once. Returns the best candidates of each kind, and how well each layer fits.
+
+    A donor layer speaks to the layer at the same relative depth. Choosing by fit instead sent half of a 35B's layers to
+    one layer of a 0.8B, though most fitted others nearly as well.
+    """
     pick = torch.Generator().manual_seed(seed)
     useful = seen.useful.nonzero()[:, 0]
     rest = (~seen.useful).nonzero()[:, 0]
-    rest = rest[torch.randperm(len(rest), generator=pick)[:max(0, sample - len(useful))]].sort().values
+    rest = rest[torch.randperm(len(rest), generator=pick)[:OTHERS]].sort().values
     rows = torch.cat([useful, rest])   # the slopes belong to the first of these
-    found, fits = {"real": [], "scrambled": []}, []
+    found, fits = {kind: [] for kind in KINDS}, []
     for layer in donor.run(seen.texts):
         with torch.inference_mode():
-            number, back, heard = _closest(layer.after[seen.kept], seen.after, seen.checked, pick)
+            number = round(layer.number * (len(seen.after) - 1) / max(1, donor.layers - 1))
+            back, explained = ridge(layer.after[seen.kept], seen.after[number], seen.checked, center=True)
+            heard = float(explained.mean())
             there, read = ridge(seen.reads[number], layer.reads[seen.kept], seen.checked, center=False)
             fits.append({"donor_layer": layer.number, "layer": number, "writes": heard, "reads": float(read.mean())})
             place = torch.full((len(layer.reads),), -1)
             place[seen.kept[rows]] = torch.arange(len(rows))
             # Mapping what the small model holds once is the same as mapping every neuron, and far less work
             reads, slopes = seen.reads[number][rows].float() @ there, seen.slopes[number] @ back.T
+            lengths, loud = back @ back.T, layer.after[seen.kept].float().square().sum(1).mean()
             judged = {kind: [] for kind in found}
             for group, tokens, share in layer.groups():
                 at = place[tokens]
@@ -197,33 +207,46 @@ def search(donor: Donor, seen: Reading, most: int, sample: int, seed: int, say: 
                     continue   # no answer ever reached this expert
                 did = torch.zeros(len(rows), len(group.gate))
                 did[at] = fire(group, layer.reads[tokens]).float() * share[:, None]
-                for kind, rows_ in judged.items():
-                    rows_.append((group.expert, *_judge(_version(group, kind, layer.number, seed), kind, did, reads, slopes)))
+                row, energy = _judge(group, did, reads, slopes, lengths)
+                judged["real"].append((group.expert, *row))
+                mixed = _version(group, "scrambled", layer.number, seed)
+                judged["scrambled"].append((group.expert, *_judge(mixed, did, reads, slopes, lengths, energy)[0]))
+                busy = did.square() * group.down.float().square().sum(1)   # how much more it writes where answers are written
+                role = (busy[:len(useful)].mean(0) - busy[len(useful):].mean(0)) / loud
+                judged["role"].append((group.expert, *row[:2], role))
             for kind, rows_ in judged.items():
                 if rows_:
-                    found[kind].append(_best(donor, layer.number, number, kind, seed, rows_, there, back, reads[:len(useful)],
+                    found[kind].append(_best(donor, layer.number, number, kind, seed, rows_, there, back,
                                              POOL * most))
-        say(f"donor layer {layer.number} speaks best to layer {number}, explains {heard:.0%} of its states"
-            + "".join(f"; best {kind} effect {float(found[kind][-1].effect[0]):.2f}" for kind in found if judged[kind]))
+        say(f"donor layer {layer.number} explains {heard:.0%} of the states of layer {number}"
+            + "".join(f"; best {kind} effect {float(found[kind][-1].score[0]):.2f}" for kind in ("real", "scrambled")
+                      if judged[kind]))
     return found, fits
 
 
-def _judge(neurons: Neurons, kind: str, did: torch.Tensor, reads: torch.Tensor, slopes: torch.Tensor):
-    """For each neuron its strength, how closely it fires as the donor's did, and what it would do to the lessons' loss."""
-    fired = fire(Neurons(neurons.gate.float(), neurons.up.float(), neurons.down, None), reads)
+def _judge(neurons: Neurons, did: torch.Tensor, reads: torch.Tensor, slopes: torch.Tensor, lengths: torch.Tensor,
+           energy: torch.Tensor | None = None) -> tuple[tuple, torch.Tensor]:
+    """For each neuron its strength, how closely it fires as the donor's did, and what it would do to the lessons' loss.
+
+    Without `energy` the strength is the one that comes closest to what the donor's neuron did. With it, the neuron gets
+    the strength at which it writes with that energy. Also returns the energy.
+    """
+    down = neurons.down.float()
+    fired = fire(Neurons(neurons.gate.float(), neurons.up.float(), down, None), reads)
     overlap, power = (did * fired).sum(0), fired.square().sum(0).clamp(min=1e-12)
-    size = did.square().sum(0)
-    strength = overlap / power if kind == "real" else (size / power).sqrt()   # a scrambled one never fires like its source
-    effect = -((slopes @ neurons.down.float().T) * fired[:len(slopes)]).sum(0) * strength
-    return strength, overlap / (power * size.clamp(min=1e-12)).sqrt(), effect
+    match = overlap / (power * did.square().sum(0).clamp(min=1e-12)).sqrt()
+    size = power * ((down @ lengths) * down).sum(1).clamp(min=1e-12)   # of what it writes here, at strength one
+    strength = overlap / power if energy is None else (energy / size).sqrt()
+    effect = -((slopes @ down.T) * fired[:len(slopes)]).sum(0) * strength
+    return (strength, match, effect), strength.square() * size
 
 
 def _best(donor: Donor, source: int, layer: int, kind: str, seed: int, judged: list[tuple], there: torch.Tensor,
-          back: torch.Tensor, reads: torch.Tensor, count: int) -> Found:
-    """The candidates with the best effect, written in the small model's terms."""
-    strength, match, effect = (torch.cat([row[i] for row in judged]) for i in (1, 2, 3))
+          back: torch.Tensor, count: int) -> Found:
+    """The candidates with the best score, written in the small model's terms."""
+    strength, match, score = (torch.cat([row[i] for row in judged]) for i in (1, 2, 3))
     origin = [(source, row[0], n) for row in judged for n in range(len(row[1]))]
-    rows = effect.argsort(descending=True, stable=True)[:count].tolist()
+    rows = score.argsort(descending=True, stable=True)[:count].tolist()
     groups, parts = {}, []
     for row in rows:
         expert, n = origin[row][1:]
@@ -231,29 +254,13 @@ def _best(donor: Donor, source: int, layer: int, kind: str, seed: int, judged: l
             groups[expert] = _version(donor.neurons(source, expert), kind, source, seed)
         parts.append([m[n].float() for m in (groups[expert].gate, groups[expert].up, groups[expert].down)])
     gate, up, down = (torch.stack(column) for column in zip(*parts))
-    down = down @ back * strength[rows][:, None]
-    fired = fire(Neurons(gate, up, down, None), reads)
-    return Found(layer, gate @ there.T, up @ there.T, down, effect[rows], fired.square().mean(0) * down.square().sum(1),
-                 match[rows], [origin[row] for row in rows])
-
-
-def _closest(x: torch.Tensor, after: Sequence[torch.Tensor], checked: torch.Tensor, pick: torch.Generator):
-    """The layer of the small model whose states a donor layer's explain best, the map there, and the share explained."""
-    look = torch.randn(after[0].shape[1], LOOKS, generator=pick) / LOOKS ** 0.5   # a random view of each, to choose by
-    views = torch.cat([(mine.float() - mine.float().mean(0)) @ look for mine in after], 1)
-    views = views / views.view(len(views), -1, LOOKS).square().sum(-1).mean(0).sqrt().repeat_interleave(LOOKS)
-    explained = ridge(x, views, checked, center=True)[1].view(-1, LOOKS)
-    spread = (views[checked] - views[~checked].mean(0)).square().sum(0).view(-1, LOOKS)
-    number = int(((explained * spread).sum(1) / spread.sum(1)).argmax())
-    back, explained = ridge(x, after[number], checked, center=True)
-    mine = after[number].float()
-    spread = (mine[checked] - mine[~checked].mean(0)).square().sum(0)
-    return number, back, float((explained * spread).sum() / spread.sum())
+    return Found(layer, gate @ there.T, up @ there.T, down @ back * strength[rows][:, None], score[rows], match[rows],
+                 [origin[row] for row in rows])
 
 
 def _version(group: Neurons, kind: str, layer: int, seed: int) -> Neurons:
     """The neurons as they are, or the same numbers in another order, each matrix in its own."""
-    if kind == "real":
+    if kind != "scrambled":
         return group
     pick = torch.Generator().manual_seed(hash((seed, layer, -1 if group.expert is None else group.expert)) % 2 ** 62)
     return Neurons(*(m[:, torch.randperm(m.shape[1], generator=pick)] for m in (group.gate, group.up, group.down)),
@@ -262,49 +269,40 @@ def _version(group: Neurons, kind: str, layer: int, seed: int) -> Neurons:
 
 def _top(old: Found | None, new: Found, count: int) -> Found:
     both = new if old is None else Found(new.layer, *(torch.cat([getattr(old, k), getattr(new, k)]) for k in
-                                                      ("gate", "up", "down", "effect", "energy", "match")),
+                                                      ("gate", "up", "down", "score", "match")),
                                          old.origin + new.origin)
-    return _take(both, both.effect.argsort(descending=True, stable=True)[:count])
+    return _take(both, both.score.argsort(descending=True, stable=True)[:count])
 
 
 def _take(found: Found, rows: torch.Tensor) -> Found:
-    return Found(found.layer, *(getattr(found, k)[rows] for k in ("gate", "up", "down", "effect", "energy", "match")),
+    return Found(found.layer, *(getattr(found, k)[rows] for k in ("gate", "up", "down", "score", "match")),
                  [found.origin[i] for i in rows.tolist()])
 
 
-def choose(found: list[Found], seen: Reading, settings: dict, like: dict[int, torch.Tensor] | None = None) -> tuple[dict, dict]:
+def choose(found: list[Found], seen: Reading, settings: dict) -> tuple[dict[int, Graft], dict[int, list]]:
     """The best candidates, at most `per_layer` in a layer, in the places of the neurons there that do least.
 
-    Returns the grafts and, for each layer, the energies of its neurons. With `like`, those of another choice, the
-    neurons are made as strong as that one's.
+    Returns the grafts and where in the donor each neuron comes from, both by layer.
     """
     merged: dict[int, Found] = {}
     for one in found:
         merged[one.layer] = _top(merged.get(one.layer), one, settings["per_layer"])
-    ranked = sorted(((float(e), layer, i) for layer, one in merged.items() for i, e in enumerate(one.effect) if e > 0),
+    ranked = sorted(((float(e), layer, i) for layer, one in merged.items() for i, e in enumerate(one.score) if e > 0),
                     key=lambda row: (-row[0], *row[1:]))[:settings["neurons"]]
-    grafts, energies, origins = {}, {}, {}
+    grafts, origins = {}, {}
     for layer in sorted({layer for _, layer, _ in ranked}):
         one = _take(merged[layer], torch.tensor(sorted(i for _, where, i in ranked if where == layer)))
         mlp, reads = seen.layers[layer][1], seen.reads[layer].float()
         with torch.no_grad():
             weights = [getattr(mlp, f"{part}_proj").weight.detach().cpu().float() for part in PARTS]
             own = Neurons(weights[0], weights[1], weights[2].T, None)
-            slots = (fire(own, reads).square().mean(0) * own.down.square().sum(1)).argsort()[:len(one.effect)]
+            slots = (fire(own, reads).square().mean(0) * own.down.square().sum(1)).argsort()[:len(one.score)]
         usual = weights[1].norm(dim=1).median()   # the same neuron, with its strength where this model keeps it
         size = one.up.norm(dim=1, keepdim=True).clamp(min=1e-9) / usual
         up, down = one.up / size, one.down * size
-        energies[layer], origins[layer] = one.energy, one.origin
+        origins[layer] = one.origin
         grafts[layer] = Graft(slots, one.gate.clone(), up, down)
-    if like is not None:
-        target = torch.cat(list(like.values())).sort(descending=True).values
-        mine = torch.cat(list(energies.values()))
-        ratio = torch.ones(len(mine))
-        place = mine.argsort(descending=True)[:len(target)]
-        ratio[place] = (target[:len(place)] / mine[place].clamp(min=1e-12)).sqrt()
-        for graft, part in zip(grafts.values(), ratio.split([len(e) for e in energies.values()])):
-            graft.down *= part[:, None]
-    return grafts, {"energies": energies, "origins": origins}
+    return grafts, origins
 
 
 class planted:
@@ -370,11 +368,13 @@ def transplant(base: Weights, folder: Path, donor: Path, settings: dict, options
             torch.save(_choice(model, source, course, options, seed, say), partial)
             partial.replace(saved / "choice.pt")
         choice = torch.load(saved / "choice.pt", weights_only=True)
-        grafts = {kind: {layer: Graft(*g) for layer, g in choice[kind].items()} for kind in ("real", "scrambled")}
+        grafts = {kind: {layer: Graft(*g) for layer, g in choice[kind].items()} for kind in KINDS}
         names, out, parts = home(model.model), {}, {}
-        for kind in (("scrambled", "real") if options["control"] else ("real",)):
+        for kind in KINDS if options["control"] else KINDS[-1:]:
             if grafts[kind]:
-                out[kind], parts[kind] = _try(model, course, kind, grafts[kind], options, seed, saved, say)
+                # Only what the scrambled ones reach has to be compared after training as well
+                plan = options | ({"epochs": 0} if kind == "role" else {})
+                out[kind], parts[kind] = _try(model, course, kind, grafts[kind], plan, seed, saved, say)
         report = course.counts() | {"before": before, "fits": choice["fits"], "origins": choice["origins"], **out,
                                     "layers": sorted(grafts["real"]), "generations": len(protected) + len(general),
                                     "neurons": sum(len(g.slots) for g in grafts["real"].values())}
@@ -398,12 +398,10 @@ def _choice(model: Trainee, source: Donor, course: Course, options: dict, seed: 
             raise GraftLabError("the two models do not split text into the same tokens, so their states cannot be matched")
     seen = Reading(model, lessons, others, seed)
     say(f"both models read {len(seen.texts)} texts")
-    found, fits = search(source, seen, options["per_layer"], SAMPLE, seed, say)
-    real, about = choose(found["real"], seen, options)
-    scrambled, _ = choose(found["scrambled"], seen, options, about["energies"]) if real else ({}, None)
-    return {"fits": fits, "origins": {str(layer): [list(o) for o in rows] for layer, rows in about["origins"].items()}} | {
-        kind: {layer: [g.slots, g.gate, g.up, g.down] for layer, g in grafts.items()}
-        for kind, grafts in (("real", real), ("scrambled", scrambled))}
+    found, fits = search(source, seen, options["per_layer"], seed, say)
+    chosen = {kind: choose(found[kind], seen, options) for kind in KINDS}
+    return {"fits": fits, "origins": {str(layer): [list(o) for o in rows] for layer, rows in chosen["real"][1].items()}} | {
+        kind: {layer: [g.slots, g.gate, g.up, g.down] for layer, g in grafts.items()} for kind, (grafts, _) in chosen.items()}
 
 
 def _try(model: Trainee, course: Course, kind: str, grafts: dict[int, Graft], options: dict, seed: int, saved: Path, say):

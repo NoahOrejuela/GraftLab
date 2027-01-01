@@ -191,8 +191,9 @@ class Planting(Case):
 
     def test_the_whole_transplant(self):
         tensors, report = self.plant(epochs=3)
-        self.assertEqual({len(report[kind]["trials"]) for kind in ("real", "scrambled")}, {2})
+        self.assertEqual({len(report[kind]["trials"]) for kind in transplant.KINDS}, {2})
         self.assertLessEqual(report["neurons"], 12)
+        self.assertNotIn("trained", report["role"])
         self.assertEqual(sum(map(len, report["origins"].values())), report["neurons"])
         self.assertLess(report["real"]["trained"]["loss"], report["before"]["loss"])
         self.assertTrue(tensors and set(tensors) <= set(self.allowed))

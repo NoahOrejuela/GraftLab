@@ -363,8 +363,9 @@ def credit(body: dict) -> str:
     words = {"planted": "as planted", "trained": "after training them"}
     said = [f"{body['before']['right']:.0%} of held-back lessons right before"]
     for stage in stages:
-        other = f" (scrambled neurons {right('scrambled', stage)})" if "scrambled" in body else ""
-        said.append(f"{right('real', stage)} {words[stage]}{other}")
+        others = [f"{name} {right(kind, stage)}" for kind, name in (
+            ("scrambled", "scrambled neurons"), ("role", "the donor's busiest for the task")) if stage in body.get(kind, {})]
+        said.append(f"{right('real', stage)} {words[stage]}" + (f" ({', '.join(others)})" if others else ""))
     return ", ".join(said)
 
 
