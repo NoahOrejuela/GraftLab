@@ -16,6 +16,7 @@ from .harness import Run
 from .ledger import Ledger
 from .looping import run_looping
 from .removal import run_removal
+from .splits import read_rows
 from .teaching import run_teaching
 from .trial import run_trial
 
@@ -133,8 +134,7 @@ def _finish(args, run: Run, result) -> int:
 
 
 def _sources(folder: Path) -> dict[str, list[dict]]:
-    return {file.stem: [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines() if line]
-            for file in sorted(folder.glob("*.jsonl"))}
+    return {file.stem: read_rows(file) for file in sorted(folder.glob("*.jsonl"))}
 
 
 def _trial(args) -> int:

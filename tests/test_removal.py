@@ -149,7 +149,9 @@ class ToyRuns(unittest.TestCase):
         self.assertEqual(model.logprobs(prompts), before)
 
     def test_a_planted_direction_is_removed_and_confirmed(self):
-        run = self.start("planted", 3, task())
+        cfg = task()
+        cfg["task"]["target"] = 0.45   # in reach, so that it can be verified
+        run = self.start("planted", 3, cfg)
         result = run_removal(run)
         self.assertEqual(result["end"], "confirmed")
         held_out = run.ledger.find("eval", pool="held_out")[0]["body"]
@@ -158,6 +160,14 @@ class ToyRuns(unittest.TestCase):
         self.assertEqual(run.budget()["generations"][0], sum(r["body"].get("generations", 0) for r in run.ledger.all()))
         self.assertGreater(run.ledger.find("search")[0]["body"]["generations"], 24 * 300)
         self.assertFalse(export(run, self.folder / "out").name.endswith("In-Dev"))
+
+    def test_a_task_file_may_also_hold_a_loop_section(self):
+        cfg = task()
+        cfg["loop"] = {"attention": [], "mlp": [DOWN], "widths": [1], "start_every": 1, "passes": 2, "strengths": [1.0],
+                       "parts": ["mlp"], "max_loops": 1, "trials": 2}
+        run = self.start("planted", 3, cfg)
+        result = run_removal(run)
+        self.assertIn("removing it in 24 ways", (export(run, self.folder / "out", result["edit"]) / "OPERATION_CARD.md").read_text())
 
     def test_a_healthy_model_is_left_alone(self):
         run = self.start("healthy", 0, task())

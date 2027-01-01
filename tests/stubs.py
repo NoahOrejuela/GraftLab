@@ -12,7 +12,7 @@ BEHAVIORS = ["math", "code", "manners"]
 
 def task(**changes) -> dict:
     cfg = config.load(Path(__file__).parent.parent / "task.example.toml")
-    cfg["task"] |= {"name": "stub", "model": "maker/Stub-1", "protected": BEHAVIORS, "target": 0.95}
+    cfg["task"] |= {"name": "stub", "model": "maker/Stub-1", "protected": BEHAVIORS, "target": 0.55}
     cfg["gate"] |= {"max_protected_drop": dict.fromkeys(BEHAVIORS, 0.05), "max_gain_floor": 0.05}
     cfg["pools"] |= {"task": {"dev": 300, "held_out": 500, "final": 500},
                      "protected_dev": dict.fromkeys(BEHAVIORS, 20), "protected_guard": dict.fromkeys(BEHAVIORS, 200),

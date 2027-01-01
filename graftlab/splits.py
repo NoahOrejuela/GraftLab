@@ -6,7 +6,7 @@ import random
 from pathlib import Path
 
 from . import canonical, config, scoring
-from .errors import ConfigError
+from .errors import ConfigError, GraftLabError
 
 DRIVER_MAY_READ = ("dev", "kl.dev", "contrast", "lessons")   # and every dev.<behavior>
 UNSCORED = ("kl", "contrast")
@@ -30,6 +30,9 @@ def build(cfg: dict, sources: dict[str, list[dict]]) -> tuple[dict[str, list[dic
     pools, seen, dropped = {}, set(), {}
     # Pools the decision rests on come first, so a shared prompt is dropped from dev and not from final.
     for source in sorted(sources, key=lambda s: (s == "lessons", s == "task.dev", s in UNSCORED, s)):
+        if not all(isinstance(item, dict) for item in sources[source]):
+            problems.append(f"{source}: every item must be a JSON object")
+            continue
         items = sorted(sources[source], key=lambda item: str(item.get("id")))
         ids = [item.get("id") for item in items]
         if None in ids or len(set(ids)) != len(ids):
@@ -75,6 +78,18 @@ def _has_rule(item: dict) -> bool:
     if rules == ["answer"]:
         return isinstance(value, str)
     return isinstance(value, list) and bool(value) and all(isinstance(p, str) and scoring.plain(p) for p in value)
+
+
+def read_rows(file: Path) -> list:
+    """A file with one JSON value per line, as people write them: empty lines and a byte order mark are fine."""
+    rows = []
+    for number, line in enumerate(file.read_text(encoding="utf-8-sig").split("\n"), 1):   # text may hold other line ends
+        if line.strip():
+            try:
+                rows.append(json.loads(line))
+            except ValueError as error:
+                raise GraftLabError(f"{file.name}, line {number}: not JSON ({error})") from None
+    return rows
 
 
 def may_read(pool: str) -> bool:

@@ -69,10 +69,9 @@ def run_trial(model: Path, folder: Path, device: str = "auto", quick: bool = Fal
               seed: int = 0, say: Callable[[str], None] = print) -> bool:
     """Returns whether every step ran. The report is written as it goes, so a crash still leaves one."""
     folder.mkdir(parents=True)
-    private = {str(folder.resolve()): "<out>", str(folder): "<out>", str(model.resolve()): "<model>",
-               str(model): "<model>", str(Path(__file__).resolve().parent.parent): "<graftlab>",
-               str(Path.home()): "~"}
-    report = Report(folder, say, {k: v for k, v in private.items() if len(k) > 2})
+    report = Report(folder, say, _private({str(folder.resolve()): "<out>", str(folder): "<out>",
+                                           str(model.resolve()): "<model>", str(model): "<model>",
+                                           str(Path(__file__).resolve().parent.parent): "<graftlab>", str(Path.home()): "~"}))
     try:
         from .adapters import hf
         settings = {"adapter": "transformers", "decode": "greedy", "batch_size": 32, "max_new_tokens": 8,
@@ -94,6 +93,12 @@ def run_trial(model: Path, folder: Path, device: str = "auto", quick: bool = Fal
         if "memory" in f"{type(error).__name__} {error}".lower():
             report.add("The model did not fit. It needs as much GPU memory as its files take on disk, plus a few GB.")
         return False
+
+
+def _private(paths: dict[str, str]) -> dict[str, str]:
+    """The paths to take out of a report, also as Python's errors quote them: a Windows path has its backslashes doubled."""
+    found = {k: v for k, v in paths.items() if len(k) > 2}
+    return {k.replace("\\", "\\\\"): v for k, v in found.items()} | found
 
 
 def _check(folder: Path, settings: dict, report: Report) -> tuple[Weights, UnitRule]:

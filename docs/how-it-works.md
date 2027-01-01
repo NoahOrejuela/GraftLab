@@ -62,8 +62,9 @@ Each layer uses only the ones below it:
 - **A stopped run goes on where it was.** A step that makes an edit is recorded together with the edit, or not at all, and
   final items are scored once even if the run stops before the verdict. If the base model was moved, give its new place:
   `Run(folder, base_path=...)`.
-- **An export can be checked by whoever receives it.** `graftlab verify MODEL_FOLDER` compares the weights, the name and
-  the status with the ledger that came with them. It cannot tell who wrote that ledger.
+- **An export can be checked by whoever receives it.** `graftlab verify MODEL_FOLDER` compares the weights, the name, the
+  status and the scores with the ledger that came with them. It does not check the text of the cards or the tokenizer, and
+  cannot tell who wrote that ledger.
 - **An export does not say where your files are.** The run keeps the base model's path in `base.json`, outside the
   ledger. Runs started before this change have it in their first record, and so in their exports.
 
@@ -71,11 +72,14 @@ Each layer uses only the ones below it:
   Healed tensors are stored whole, by hash, so a healed model is rebuilt without training again.
 - **A score belongs to a saved edit.** The scorer rebuilds the model from the base file and the op list.
 - **The tag comes from the ledger.** A model is verified only if every required benchmark was run, met and scored by
-  rule. Anything else exports with `In-Dev` in its folder and model name.
+  rule, and the task reached `task.target` on the final items. Anything else exports with `In-Dev` in its folder and model name.
 - **Hidden items are hidden only with a separate system user.** Pass `scorer_user` to `Run` (starting it needs root).
   Without it the scorer is still a separate process, but anyone on the account can read the items. Records say which.
+  Such a scorer does not see packages from `pip install --user`, so install PyTorch for the whole environment.
 - **The ledger shows tampering, it does not prevent it.** Changed or removed records are detected. Someone who can write
   the file could still rebuild it whole, so keep the head hash elsewhere if that matters.
+- **Your own task has no command for the neuron search yet.** `demo` and `trial` make up their tasks. To rank and switch off
+  neurons for a task of yours, call `run_autopilot` from Python.
 - **A ranking is a guess.** It estimates what switching a unit off would do and can miss a fault or name a healthy
   unit. Only the scores decide whether an edit is kept.
 - **A driver model is not fenced off yet.** `harness.py` enforces the rules on whoever calls it, but code running in the

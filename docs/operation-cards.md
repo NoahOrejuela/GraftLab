@@ -17,9 +17,10 @@ matches the weights the run started from, that operation is listed too.
 python3 -m graftlab verify MODEL_FOLDER
 ```
 
-This hashes the weights again and compares them, the name and the status with the ledger in the folder. It works after the
-weights were split into other files, but not after quantizing. It shows that nothing was changed since the export, not
-who made it.
+This hashes the weights again and compares them, the name, the status and the scores with the ledger in the folder. It
+works after the weights were split into other files, but not after quantizing. It does not check the text of the two
+cards, `config.json` or the tokenizer, and it cannot tell who made the model. If it says that a file is a Git LFS
+placeholder, the weights were never downloaded.
 
 ## For a run you already have
 

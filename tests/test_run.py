@@ -2,6 +2,7 @@
 
 import json
 import os
+import site
 import sqlite3
 import subprocess
 import sys
@@ -10,10 +11,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from graftlab import cards, checkpoint
+from graftlab import cards, checkpoint, splits, trial
 from graftlab.errors import ConfigError, GraftLabError, LedgerError, Refused
 from graftlab.export import LEDGER, companions, export, status, verify
 from graftlab.harness import Run
+from graftlab.scorer import PACKAGE, START, Scorer
 from tests import stubs
 from tests.stubs import judge, scale
 
@@ -92,6 +94,15 @@ class Tags(RunCase):
         judge(run, scale(task=1.2))
         self.assertEqual(run.final_check()["body"]["decision"], "confirmed")
         self.check_in_dev(export(run, self.folder / "out"), "judge")
+
+    def test_a_proven_gain_short_of_the_target(self):
+        run = self.start(task={"target": 0.95})
+        judge(run, scale(task=1.2))
+        self.assertEqual(run.final_check()["body"]["decision"], "confirmed")
+        path = export(run, self.folder / "out")
+        self.check_in_dev(path, "below the task's target")
+        report = json.loads((path / "graftlab-report.json").read_text())
+        self.assertEqual(report["benchmarks"]["task"]["result"], "missed")
 
     def test_no_alignment_benchmark_or_no_final_check(self):
         run = self.start(verify={"alignment": []})
@@ -253,6 +264,8 @@ class Exports(RunCase):
         weights, ledger, operation = checkpoint.load(path), path / LEDGER, path / cards.OPERATION
         for file, change, message in (
                 (operation, lambda t: t.replace(path.name, "Better"), "operation file says"),
+                (operation, lambda t: t.replace('"edited": 0.', '"edited": 0.9'), "scores, reasons or hashes"),
+                (path / "graftlab-report.json", lambda t: t.replace('"edited": 0.', '"edited": 0.9'), "does not say"),
                 (operation, lambda t: t.replace('"ledger_head": "', '"ledger_head": "0'), "expected record"),
                 (ledger, lambda t: t.replace('"decision": "confirmed"', '"decision": "kept"'), "was changed"),
                 (ledger, lambda t: t[:-9], "unreadable")):
@@ -274,6 +287,50 @@ class Exports(RunCase):
                                   cwd=Path(__file__).parent.parent)
             self.assertEqual(done.returncode, code, done.stderr)
             self.assertIn(said, done.stdout + done.stderr)
+
+
+class ScorerProcess(RunCase):
+    def test_packages_installed_for_the_user_are_found_unless_the_scorer_has_its_own_user(self):
+        with mock.patch.object(site, "ENABLE_USER_SITE", True), \
+                mock.patch.object(site, "getusersitepackages", return_value=str(self.folder)):
+            self.assertEqual(Scorer(self.folder)._packages(), [str(self.folder)])
+            self.assertEqual(Scorer(self.folder, user=12345)._packages(), [])
+            (self.folder / "torch.py").write_text("__version__ = 'from the user folder'")
+            (self.folder / "graftlab.py").write_text("raise SystemExit('the wrong graftlab')")
+            code = START.replace("from graftlab.scorer import main; main()", "import graftlab.scorer, torch; print(torch.__file__)")
+            done = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(PACKAGE), *Scorer(self.folder)._packages()],
+                                  cwd="/", capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class Messages(unittest.TestCase):
+    def test_a_missing_pytorch_is_named(self):
+        for module in ("imprint", "lora"):
+            code = f"import sys; sys.modules['torch'] = None; import graftlab.adapters.{module}"
+            done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=PACKAGE)
+            self.assertIn("pip install torch transformers", done.stderr)
+
+    def test_a_trial_report_hides_windows_paths_as_errors_quote_them(self):
+        home = "C:\\Users\\Someone"
+        private = trial._private({home: "~", "ab": "never"})
+        text = f"{home}\\x {PermissionError(13, 'no', home + chr(92) + 'x')}"
+        for find, instead in private.items():
+            text = text.replace(find, instead)
+        self.assertNotIn("Someone", text)
+        self.assertNotIn("ab", private)
+
+
+class Sources(RunCase):
+    def test_items_are_read_as_people_write_them(self):
+        row = {"id": 1, "prompt": "one\u2028two", "answer": "x"}
+        file = self.folder / "task.jsonl"
+        file.write_bytes(b"\xef\xbb\xbf" + json.dumps(row, ensure_ascii=False).encode() + b"\r\n \n")
+        self.assertEqual(splits.read_rows(file), [row])
+        file.write_text('{"id": 1}\n{oops}\n')
+        with self.assertRaisesRegex(GraftLabError, "task.jsonl, line 2"):
+            splits.read_rows(file)
+        with self.assertRaisesRegex(ConfigError, "task: every item must be a JSON object"):
+            splits.build(stubs.task(), stubs.sources() | {"task": [5]})
 
 
 class Tampering(RunCase):

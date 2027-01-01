@@ -19,6 +19,7 @@ from . import canonical, dtypes
 from .errors import CheckpointError
 
 MAX_HEADER = 100_000_000
+POINTER = b"version https://git-lfs.github.com/spec/"   # how a file starts that Git LFS left out
 
 
 @dataclass(frozen=True, eq=False)
@@ -101,7 +102,7 @@ def load(path: str | os.PathLike) -> Weights:
     if not files:
         raise CheckpointError(f"no .safetensors file in {path}")
     config = folder_of(path) / "config.json"
-    if config.exists() and json.loads(config.read_text()).get("quantization_config"):
+    if config.exists() and json.loads(config.read_text(encoding="utf-8")).get("quantization_config"):
         raise CheckpointError("the checkpoint is quantized; edits need the original float weights")
     tensors: dict[str, Tensor] = {}
     for file in files:
@@ -150,6 +151,10 @@ def _read(path: Path) -> dict[str, Tensor]:
         raise CheckpointError(f"{path.name}: too short to be a safetensors file")
     with open(path, "rb") as f:
         view = memoryview(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ))
+    if bytes(view[:len(POINTER)]) == POINTER:
+        raise CheckpointError(f"{path.name} is a Git LFS placeholder, not the weights. GitHub's ZIP files and clones without "
+                              "Git LFS hold only these. Run `git lfs pull` in a clone, or download the model from where "
+                              "it is hosted")
     length = int.from_bytes(view[:8], "little")
     if length > min(MAX_HEADER, size - 8):
         raise CheckpointError(f"{path.name}: the header length is larger than the file")

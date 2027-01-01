@@ -18,14 +18,14 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-import numpy
-import torch
-from torch.nn import functional
-
 from ..checkpoint import Tensor, Weights
 from ..errors import GraftLabError
 from ..scoring import is_right
-from . import hf
+from . import hf   # before torch: it says what to install when that is missing
+
+import numpy
+import torch
+from torch.nn import functional
 
 KEPT = 64        # teacher's likeliest tokens stored per position; the rest are held as one lump
 AT_ONCE = 16     # lessons held in memory together while teaching; a batch is made of several such parts
@@ -130,7 +130,7 @@ def heal(base: Weights, edited: Weights, folder: Path, settings: dict, options: 
 
     teacher = Trainee(base, folder, settings, four_bit=False)
     try:
-        study(teacher, "protected", protected, graded=False)
+        study(teacher, "protected", protected, graded=False, most=min(limit, settings["max_new_tokens"]))
         study(teacher, "general", general, graded=False, most=limit)
         study(teacher, "task", task, graded=True)
     finally:
@@ -176,9 +176,10 @@ def teach(base: Weights, folder: Path, settings: dict, options: dict, names: Seq
         if model.device.type == "cpu":   # few CPUs multiply 16-bit floats quickly, and the result is rounded only once
             model.model.float()
         copied = []
-        for items, most in ((protected, None), (general, options["max_tokens"])):
+        limit = options["max_tokens"]   # nothing past it is copied, so nothing past it is written
+        for items, most in ((protected, min(limit, settings["max_new_tokens"])), (general, limit)):
             texts = model.continuations([item["prompt"] for item in items], most)
-            copied += [model.teach(item, text[:options["max_tokens"]]) for item, text in zip(items, texts) if text]
+            copied += [model.teach(item, text[:limit]) for item, text in zip(items, texts) if text]
         rng.shuffle(copied)
         lessons = rng.sample(lessons, len(lessons))
         hidden = max(1, min(len(lessons) // HELD_BACK, 200))

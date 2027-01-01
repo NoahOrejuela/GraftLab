@@ -116,6 +116,13 @@ class Formats(unittest.TestCase):
 
 
 class Files(unittest.TestCase):
+    def test_a_git_lfs_placeholder_is_named(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "model.safetensors"
+            file.write_text(f"version https://git-lfs.github.com/spec/v1\noid sha256:{'a' * 64}\nsize 485100000\n")
+            with self.assertRaisesRegex(CheckpointError, "Git LFS placeholder"):
+                checkpoint.load(folder)
+
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
@@ -240,6 +247,7 @@ class Ops(unittest.TestCase):
             ("schema", {"op": "explode"}), ("schema", {"op": "scale", "tensor": name}),
             ("schema", {"op": "scale", "tensor": name, "factor": math.nan}),
             ("schema", {"op": "scale", "tensor": name, "factor": True}),
+            ("schema", {"op": "scale", "tensor": name, "factor": 10 ** 400}),
             ("schema", {"op": "scale", "tensor": name, "factor": 1, "force": True}),
             ("schema", {"op": "mask_units", "kind": "neurons", "layer": 0, "ids": [1, 1]}),
             ("schema", {"op": "mask_units", "kind": "neurons", "layer": 0, "ids": [-1]}),

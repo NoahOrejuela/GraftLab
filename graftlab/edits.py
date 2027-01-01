@@ -322,7 +322,10 @@ def _check_schema(op: Mapping) -> None:
 
 
 def _is_number(x) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    try:
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    except OverflowError:   # a whole number too large for a float
+        return False
 
 
 def _is_index(x) -> bool:

@@ -32,8 +32,12 @@ class Ledger:
     def __init__(self, path: str | Path):
         self._db = sqlite3.connect(path, isolation_level=None)
         self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA synchronous=FULL")
-        self._db.executescript(SETUP)
+        try:
+            self._db.execute("PRAGMA synchronous=FULL")
+            self._db.executescript(SETUP)
+        except sqlite3.DatabaseError as error:
+            self._db.close()
+            raise LedgerError(f"{path} cannot be read as a ledger: {error}") from error
 
     def close(self) -> None:
         self._db.close()
@@ -90,7 +94,10 @@ class Ledger:
 
     def verify(self, expected_head: str | None = None) -> int:
         """Check every record against its hash and its neighbor. Returns how many were checked."""
-        return _check_chain(self._db.execute("SELECT * FROM records ORDER BY seq"), expected_head)
+        try:
+            return _check_chain(self._db.execute("SELECT * FROM records ORDER BY seq"), expected_head)
+        except sqlite3.DatabaseError as error:
+            raise LedgerError(f"the ledger file is damaged: {error}") from error
 
 
 def verify_copy(records: list[dict], expected_head: str | None = None) -> int:
