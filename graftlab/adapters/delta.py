@@ -9,8 +9,9 @@ import torch
 
 try:
     from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
+    from transformers.models.qwen3_5_moe import modeling_qwen3_5_moe as qwen_moe
 except ImportError:
-    qwen = None
+    qwen = qwen_moe = None
 
 LONGEST = 256   # tokens; beyond this the T by T matrices stop being the cheaper way
 _original = getattr(qwen, "torch_chunk_gated_delta_rule", None)
@@ -18,8 +19,9 @@ _original = getattr(qwen, "torch_chunk_gated_delta_rule", None)
 
 def install() -> None:
     """Use it for every Qwen3.5 model in this process. Texts it does not suit still take transformers' own way."""
-    if _original:   # a later transformers may name it differently, and is then left alone
-        qwen.torch_chunk_gated_delta_rule = gated_delta_rule
+    for module in (qwen, qwen_moe):   # a later transformers may name it differently, and is then left alone
+        if hasattr(module, "torch_chunk_gated_delta_rule"):
+            module.torch_chunk_gated_delta_rule = gated_delta_rule
 
 
 def gated_delta_rule(query, key, value, g, beta, initial_state=None, output_final_state=False,

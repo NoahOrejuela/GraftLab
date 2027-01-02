@@ -1,4 +1,4 @@
-"""Command line: python3 -m graftlab build | card | demo | loop | remove | teach | trial | verify"""
+"""Command line: python3 -m graftlab build | card | demo | loop | remove | teach | transplant | trial | verify"""
 
 import argparse
 import json
@@ -17,6 +17,7 @@ from .ledger import Ledger
 from .looping import run_looping
 from .removal import run_removal
 from .teaching import run_teaching
+from .transplanting import run_transplant
 from .trial import run_trial
 
 
@@ -53,6 +54,12 @@ def main() -> int:
     teach.add_argument("items", type=Path, help="a folder with task.jsonl, lessons.jsonl, kl.jsonl and one file per "
                                                 "protected behavior")
     teach.add_argument("folder", type=Path, help="a folder for the run and the export; an unfinished run in it goes on")
+    plant = commands.add_parser("transplant", help="plant neurons of a larger model of the same family in a smaller one")
+    plant.add_argument("task", type=Path, help="a task file with a [transplant] section")
+    plant.add_argument("model", type=Path, help="the smaller model's folder")
+    plant.add_argument("donor", type=Path, help="the larger model's folder; it is read one layer at a time")
+    plant.add_argument("items", type=Path, help="the same items folder as for teach")
+    plant.add_argument("folder", type=Path, help="a folder for the run and the export; an unfinished run in it goes on")
     trial = commands.add_parser("trial", help="try a real model, then damage and repair a copy")
     trial.add_argument("model", type=Path, help="a downloaded Hugging Face model folder")
     trial.add_argument("folder", type=Path, help="a new folder for the report, the damaged copy and the run")
@@ -113,12 +120,24 @@ def _remove(args) -> int:
 
 
 def _teach(args) -> int:
+    return _finish(args, _going_on(args), run_teaching)
+
+
+def _transplant(args) -> int:
+    def both(run, say):
+        result = run_transplant(run, args.donor, say)
+        if "credit" in result:
+            say(result["credit"])
+        return result
+    return _finish(args, _going_on(args), both)
+
+
+def _going_on(args) -> Run:
+    """The unfinished run in this folder, or a new one."""
     folder = args.folder / "run"
     if (folder / "ledger.sqlite").exists():   # the task file and the items are those the run started with
-        run = Run(folder, base_path=args.model)
-    else:
-        run = Run.create(folder, config.load(args.task), args.model, _sources(args.items))
-    return _finish(args, run, run_teaching)
+        return Run(folder, base_path=args.model)
+    return Run.create(folder, config.load(args.task), args.model, _sources(args.items))
 
 
 def _finish(args, run: Run, result) -> int:
@@ -184,7 +203,7 @@ def _operation(args) -> dict:
 
 
 COMMANDS = {"build": _build, "card": _card, "demo": _demo, "loop": _loop, "remove": _remove, "teach": _teach,
-            "trial": _trial, "verify": _verify}
+            "transplant": _transplant, "trial": _trial, "verify": _verify}
 
 if __name__ == "__main__":
     sys.exit(main())

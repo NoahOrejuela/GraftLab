@@ -30,10 +30,13 @@ SCHEMA = {
                 "random_trials": WHOLE},
     "teach": {"lessons": WHOLE, "rank": WHOLE, "learning_rate": NUMBER, "epochs": WHOLE, "batch_size": WHOLE,
               "keep": NUMBER, "max_tokens": WHOLE, "targets": TEXTS},
+    "transplant": {"donor": TEXT, "lessons": WHOLE, "read": WHOLE, "neurons": WHOLE, "per_layer": WHOLE,
+                   "strengths": "numbers", "control": FLAG, "epochs": WHOLE, "learning_rate": NUMBER, "batch_size": WHOLE,
+                   "keep": NUMBER, "max_tokens": WHOLE},
     "loop": {"attention": TEXTS, "mlp": TEXTS},
     "eval": {"adapter": TEXT, "decode": TEXT, "device": TEXT, "batch_size": WHOLE, "max_new_tokens": WHOLE},
 }
-OPTIONAL = ("removal", "teach", "loop")
+OPTIONAL = ("removal", "teach", "transplant", "loop")
 BUILD_SCHEMA = {   # for `graftlab build`, whose file is not a task: nothing in it is scored or gated
     "model": {"name": TEXT, "base": TEXT},
     "lessons": {"per_part": WHOLE, "max_tokens": WHOLE, "seed": WHOLE},
@@ -94,6 +97,8 @@ def pool_sizes(cfg: dict) -> dict[str, int]:
         sizes["contrast"] = cfg["removal"]["contrast"]
     if "teach" in cfg:
         sizes["lessons"] = cfg["teach"]["lessons"]
+    if "transplant" in cfg:
+        sizes["lessons"] = cfg["transplant"]["lessons"]
     return sizes
 
 
@@ -104,7 +109,7 @@ def heal_cost(cfg: dict) -> int:
 
 
 def teach_cost(cfg: dict) -> int:
-    """Completions one teaching step asks for: the base model shows how it treats everything that must not change."""
+    """Completions one teaching step or transplant asks for: the base model shows how it treats everything that must not change."""
     return sum(cfg["pools"]["protected_dev"].values()) + cfg["pools"]["general"]["dev"]
 
 
@@ -124,7 +129,7 @@ def generation_cost(cfg: dict) -> dict[str, int]:
             "loops": (loop_trials(cfg) + 1) * (task["dev"] + sum(cfg["pools"]["protected_dev"].values())),
             "looks": budget["max_heldout_evals"] * (task["held_out"] + guard),
             "healing": heal_cost(cfg) if cfg["heal"]["method"] != "none" else 0,
-            "teaching": teach_cost(cfg) if "teach" in cfg else 0,
+            "teaching": teach_cost(cfg) if "teach" in cfg or "transplant" in cfg else 0,
             "final": 2 * (task["final"] + sum(cfg["pools"]["protected_final"].values()))}
     return cost | {"total": sum(cost.values())}
 
@@ -227,6 +232,12 @@ def _sense_problems(cfg: dict) -> list[str]:
         if cfg["eval"]["adapter"] not in adapters.HEALERS:
             out.append(f"teach: models run by the {cfg['eval']['adapter']} adapter cannot be taught")
         out += [f"teach.{key} must be above 0" for key in teach if not teach[key]]
+    if plan := cfg.get("transplant"):
+        if teach:
+            out.append("[teach] and [transplant] both use the lessons, so a task file may have only one of them")
+        if cfg["eval"]["adapter"] not in adapters.PLANTERS:
+            out.append(f"transplant: nothing can be planted in models run by the {cfg['eval']['adapter']} adapter")
+        out += [f"transplant.{key} must be above 0" for key in plan if key not in ("control", "epochs") and not plan[key]]
     if cfg["localize"]["unit_kind"] not in cfg["units"]:
         out.append("localize.unit_kind has no entry in [units]")
     if removal := cfg.get("removal"):

@@ -119,6 +119,22 @@ axis = 1
 # targets = ["model.*layers.*.mlp.*_proj.weight", "model.*layers.*.self_attn.*_proj.weight",
 #            "model.*layers.*.linear_attn.*proj*.weight"]
 
+# Only for `graftlab transplant`, which plants neurons of a larger model of the same family in this one. It uses the
+# lessons too, so a task file has either this section or [teach].
+# [transplant]
+# donor = "Qwen/Qwen3.5-35B-A3B"   # the larger model's name, for the record; its folder goes on the command line
+# lessons = 8000            # items from lessons.jsonl; they pick the neurons, and train them if epochs is above 0
+# read = 700                # how many of them both models read to find out how their states correspond
+# neurons = 1024            # how many to plant in all
+# per_layer = 256           # and at most in one layer; each replaces one of the neurons that do least there
+# strengths = [0.5, 1.0, 2.0]   # how strongly they write; the one with the lowest loss on held-back lessons is used
+# control = true            # do the same with scrambled neurons, to see what the donor's own are worth. Doubles the work
+# epochs = 1                # passes over the lessons to train the planted neurons, and nothing else; 0 plants them as they are
+# learning_rate = 3e-4
+# batch_size = 32
+# keep = 1.0                # how hard to hold on to the original's behavior on protected and general prompts
+# max_tokens = 48           # words of each of those answers to copy
+
 # Only for `graftlab loop`, which runs some layers more than once. The names must share their layers. Raise
 # scope.changed_fraction_cap: opening a loop fills whole matrices, about 0.025 of the 0.8B for four layers.
 # [loop]

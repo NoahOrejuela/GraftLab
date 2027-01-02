@@ -13,6 +13,7 @@ from ..errors import GraftLabError
 NAMES = ("stub", "toy", "transformers")
 MODULES = {"transformers": "hf"}   # a module named transformers would hide the library
 HEALERS = {"transformers": "lora"}   # adapters whose models can be trained, and the module that does it
+PLANTERS = {"transformers": "transplant"}   # the same, for taking in neurons of another model
 Unit = tuple[int, int]   # layer, index
 PARTS = ("attention", "mlp")   # what a layer does, in this order
 
@@ -108,3 +109,10 @@ def healer(name: str):
     if name not in HEALERS:
         raise GraftLabError(f"models run by the {name} adapter cannot be healed")
     return import_module(f"{__name__}.{HEALERS[name]}")
+
+
+def planter(name: str):
+    """The module that plants another model's neurons in this adapter's models."""
+    if name not in PLANTERS:
+        raise GraftLabError(f"nothing can be planted in models run by the {name} adapter")
+    return import_module(f"{__name__}.{PLANTERS[name]}")

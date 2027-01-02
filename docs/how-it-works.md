@@ -23,7 +23,7 @@ a person or another model decides what to try: `harness.py` is the only way in.
 Each layer uses only the ones below it:
 
 1. **Command line** (`__main__.py`) picks a procedure and exports what it leaves.
-2. **Procedures** (`autopilot.py`, `removal.py`, `looping.py`, `teaching.py`) are ways to search for an edit. They share
+2. **Procedures** (`autopilot.py`, `removal.py`, `looping.py`, `teaching.py`, `transplanting.py`) are ways to search for an edit. They share
    their steps in `procedure.py`. A new way to search is a new procedure, and the gate does not change for it.
 3. **The run** (`harness.py`) holds the rules, the budgets and the order of steps. It makes every record a verdict rests
    on; a procedure can only add notes on how it searched.
@@ -46,6 +46,8 @@ Each layer uses only the ones below it:
 | `export.py` | Write the model out as GraftLab-verified or In-Dev, and check an exported model |
 | `cards.py`, `operation.schema.json` | Say what was done, as one JSON file, and write the model card and operation card from it |
 | `adapters/lora.py` | Heal an edit or teach a skill: train a small adapter, and merge it at full precision |
+| `adapters/donor.py` | Read a larger Qwen3.5, with or without experts, one layer at a time |
+| `adapters/transplant.py` | Match two models' states, pick neurons of the larger one, and plant them in the smaller one |
 | `adapters/delta.py` | Run Qwen3.5's linear attention faster on a CPU |
 | `localize.py` | Rank units by the estimated effect of switching them off (needs gradients) or by how they respond |
 | `procedure.py` | The steps the procedures share: begin, try an edit, heal it, take it through the gate |
@@ -54,6 +56,7 @@ Each layer uses only the ones below it:
 | `looping.py` | Repeat layers without changing an answer, search for the loop that helps, and open it as an edit |
 | `bench.py`, `adapters/` | Toy models with planted faults, and how to run a model |
 | `teaching.py` | Teach a skill from known answers, and take the result through the gate |
+| `transplanting.py` | Plant another model's neurons, take the result through the gate, and say what the gain is owed to |
 | `building.py`, `adapters/imprint.py` | Make a model from a soul document and guidelines: write lessons, train on them, write it out |
 | `trial.py` | Try a real model, damage a copy, repair it, and write a report |
 

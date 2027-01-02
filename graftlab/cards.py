@@ -16,7 +16,7 @@ FORMAT, TAG, VERIFIED = "graftlab.operation/1", "In-Dev", "GraftLab-verified"
 OPERATION, OPERATION_CARD, MODEL_CARD = "graftlab-operation.json", "OPERATION_CARD.md", "README.md"
 SCHEMA = json.loads((Path(__file__).parent / "operation.schema.json").read_text(encoding="utf-8"))
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
-MADE = {"heal": "healed", "teach": "taught", "weaken": "weaker"}   # steps that make an edit, and where they name it
+MADE = {"heal": "healed", "teach": "taught", "transplant": "planted", "weaken": "weaker"}   # steps that make an edit, and where they name it
 LISTED = 24   # units named in a sentence; the JSON holds them all
 
 
@@ -222,7 +222,7 @@ def _change(op: str, kind: str | None, found: list[Mapping]) -> dict:
     layers = sorted({layer for found_in in where.values() for layer in found_in})
     count = _count(len(set(names)), "tensor") + (f" in {_layers(layers)}" if layers else "")
     how = {"scale": "Scaled", "scale_rows": "Scaled rows of", "orth": "Took a direction out of",
-           "delta": "Added a change to", "replace": "Replaced, with trained ones,"}.get(op, f"Applied {op} to")
+           "delta": "Added a change to", "replace": "Replaced, with new ones,"}.get(op, f"Applied {op} to")
     size = {"scale": "factor", "orth": "strength", "delta": "strength"}.get(op)
     sizes = sorted(o.get(size, 1) for o in found) if size else []
     if sizes:
@@ -273,6 +273,9 @@ def _procedure(records: list[dict], by_id: dict[str, dict], edit: dict) -> list[
             if "before" in body and "after" in body:
                 says += f"; held-back lessons right went from {body['before']['right']:.3f} to " \
                         f"{body['after']['right']:.3f}"
+        elif kind == "transplant":
+            action, details = "Transplant", body | {"settings": cfg["transplant"], "tools": record["env"]}
+            says = f"planted {body['neurons']} neurons of {cfg['transplant']['donor']} in {_layers(body['layers'])}: {credit(body)}"
         elif kind == "heal":
             action, details = "Heal", body | {"settings": cfg["heal"], "tools": record["env"]}
             says = f"trained other matrices of {name} back toward the base " \
@@ -349,6 +352,21 @@ def _training(settings: Mapping, report: Mapping) -> str:
     counts += [_count(report["steps"], "step")] if "steps" in report else []
     return ", ".join([*counts, f"rank {settings['rank']}", f"learning rate {settings['learning_rate']:g}",
                       _count(settings["epochs"], "epoch")])
+
+
+def credit(body: dict) -> str:
+    """How much of the gain the donor's own neurons explain, in one line. `body` is the transplant's record."""
+    def right(kind: str, stage: str) -> str:
+        return f"{body[kind][stage]['right']:.0%}"
+
+    stages = ["planted"] + (["trained"] if "trained" in body["real"] else [])
+    words = {"planted": "as planted", "trained": "after training them"}
+    said = [f"{body['before']['right']:.0%} of held-back lessons right before"]
+    for stage in stages:
+        others = [f"{name} {right(kind, stage)}" for kind, name in (
+            ("scrambled", "scrambled neurons"), ("role", "the donor's busiest for the task")) if stage in body.get(kind, {})]
+        said.append(f"{right('real', stage)} {words[stage]}" + (f" ({', '.join(others)})" if others else ""))
+    return ", ".join(said)
 
 
 # Small parts
