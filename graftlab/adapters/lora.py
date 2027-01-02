@@ -193,13 +193,14 @@ class Course:
 
     def __init__(self, model: Trainee, options: dict, rng: random.Random, lessons: Sequence[dict], protected: Sequence[dict],
                  general: Sequence[dict]):
-        self.model, self.options = model, options
+        self.model, self.options, settings = model, options, model.settings
         if model.device.type == "cpu":   # few CPUs multiply 16-bit floats quickly, and the result is rounded only once
             model.model.float()
         copied = []
-        for items, most in ((protected, None), (general, options["max_tokens"])):
+        limit = options["max_tokens"]   # nothing past it is copied, so nothing past it is written
+        for items, most in ((protected, min(limit, settings["max_new_tokens"])), (general, limit)):
             texts = model.continuations([item["prompt"] for item in items], most)
-            copied += [model.teach(item, text[:options["max_tokens"]]) for item, text in zip(items, texts) if text]
+            copied += [model.teach(item, text[:limit]) for item, text in zip(items, texts) if text]
         rng.shuffle(copied)
         lessons = rng.sample(lessons, len(lessons))
         hidden = max(1, min(len(lessons) // HELD_BACK, 200))
