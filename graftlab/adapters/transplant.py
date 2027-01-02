@@ -15,7 +15,7 @@ the donor's own neurons for the task, those that write most where answers are wr
 
 import random
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import torch
@@ -28,7 +28,6 @@ from .lora import Course, Trainee, fit, libraries, line, rounded, stored  # noqa
 RIDGES = (1e-3, 1e-2, 1e-1)   # strengths of the pull toward zero to choose from, as a share of the mean variance
 CHECKED = 8                   # one text in this many is kept out of the maps, to see how well they carry over
 OTHERS = 1000                 # tokens outside the answers on which a neuron's firing is compared as well
-POOL = 4                      # candidates kept per donor layer, as a multiple of the neurons one layer may take
 ROWS = 8                      # texts run together while slopes are worked out, which takes memory
 PARTS = ("gate", "up", "down")
 KINDS = ("scrambled", "role", "real")   # the last one is the transplant, the others are what it is compared with
@@ -174,12 +173,13 @@ def ridge(x: torch.Tensor, y: torch.Tensor, checked: torch.Tensor, center: bool)
     return best[0], 1 - best[1] / spread.clamp(min=1e-9)
 
 
-def search(donor: Donor, seen: Reading, most: int, seed: int, say: Callable[[str], None] = lambda _: None,
+def search(donor: Donor, seen: Reading, most: int, seed: int, saved: Path, say: Callable[[str], None] = lambda _: None,
            ) -> tuple[dict[str, list[Found]], list[dict]]:
     """Read every donor layer once. Returns the best candidates of each kind, and how well each layer fits.
 
     A donor layer speaks to the layer at the same relative depth. Choosing by fit instead sent half of a 35B's layers to
-    one layer of a 0.8B, though most fitted others nearly as well.
+    one layer of a 0.8B, though most fitted others nearly as well. Each layer's result is kept in the folder `saved`, and a
+    call with the same arguments only has to run the donor through the layers that are done.
     """
     pick = torch.Generator().manual_seed(seed)
     useful = seen.useful.nonzero()[:, 0]
@@ -188,6 +188,13 @@ def search(donor: Donor, seen: Reading, most: int, seed: int, say: Callable[[str
     rows = torch.cat([useful, rest])   # the slopes belong to the first of these
     found, fits = {kind: [] for kind in KINDS}, []
     for layer in donor.run(seen.texts):
+        file = saved / f"layer-{layer.number}.pt"
+        if file.exists():
+            fit_, kept = torch.load(file, weights_only=True)
+            fits.append(fit_)
+            for kind, parts in kept.items():
+                found[kind].append(Found(*parts))
+            continue
         with torch.inference_mode():
             number = round(layer.number * (len(seen.after) - 1) / max(1, donor.layers - 1))
             back, explained = ridge(layer.after[seen.kept], seen.after[number], seen.checked, center=True)
@@ -216,8 +223,10 @@ def search(donor: Donor, seen: Reading, most: int, seed: int, say: Callable[[str
                 judged["role"].append((group.expert, *row[:2], role))
             for kind, rows_ in judged.items():
                 if rows_:
-                    found[kind].append(_best(donor, layer.number, number, kind, seed, rows_, there, back,
-                                             POOL * most))
+                    found[kind].append(_best(donor, layer.number, number, kind, seed, rows_, there, back, most))
+        kept = {kind: [getattr(found[kind][-1], f.name) for f in fields(Found)] for kind in KINDS if judged[kind]}
+        torch.save([fits[-1], kept], file.with_suffix(".partial"))
+        file.with_suffix(".partial").replace(file)
         say(f"donor layer {layer.number} explains {heard:.0%} of the states of layer {number}"
             + "".join(f"; best {kind} effect {float(found[kind][-1].score[0]):.2f}" for kind in ("real", "scrambled")
                       if judged[kind]))
@@ -247,13 +256,12 @@ def _best(donor: Donor, source: int, layer: int, kind: str, seed: int, judged: l
     strength, match, score = (torch.cat([row[i] for row in judged]) for i in (1, 2, 3))
     origin = [(source, row[0], n) for row in judged for n in range(len(row[1]))]
     rows = score.argsort(descending=True, stable=True)[:count].tolist()
-    groups, parts = {}, []
-    for row in rows:
-        expert, n = origin[row][1:]
-        if expert not in groups:
-            groups[expert] = _version(donor.neurons(source, expert), kind, source, seed)
-        parts.append([m[n].float() for m in (groups[expert].gate, groups[expert].up, groups[expert].down)])
-    gate, up, down = (torch.stack(column) for column in zip(*parts))
+    gate, up, down = (torch.empty(len(rows), len(there.T)) for _ in PARTS)
+    for expert in dict.fromkeys(origin[row][1] for row in rows):   # one expert at a time, since a layer has hundreds
+        places = [i for i, row in enumerate(rows) if origin[row][1] == expert]
+        group, picked = _version(donor.neurons(source, expert), kind, source, seed), [origin[rows[i]][2] for i in places]
+        for new, old in zip((gate, up, down), (group.gate, group.up, group.down)):
+            new[places] = old[picked].float()
     return Found(layer, gate @ there.T, up @ there.T, down @ back * strength[rows][:, None], score[rows], match[rows],
                  [origin[row] for row in rows])
 
@@ -365,8 +373,10 @@ def transplant(base: Weights, folder: Path, donor: Path, settings: dict, options
         saved.mkdir(exist_ok=True)
         if not (saved / "choice.pt").exists():
             partial = saved / "choice.partial"
-            torch.save(_choice(model, source, course, options, seed, say), partial)
+            torch.save(_choice(model, source, course, options, seed, saved, say), partial)
             partial.replace(saved / "choice.pt")
+            for file in saved.glob("layer-*.pt"):
+                file.unlink()
         choice = torch.load(saved / "choice.pt", weights_only=True)
         grafts = {kind: {layer: Graft(*g) for layer, g in choice[kind].items()} for kind in KINDS}
         names, out, parts = home(model.model), {}, {}
@@ -387,7 +397,7 @@ def transplant(base: Weights, folder: Path, donor: Path, settings: dict, options
     return {name: t for name, t in tensors.items() if t.digest != base[name].digest}, report
 
 
-def _choice(model: Trainee, source: Donor, course: Course, options: dict, seed: int, say) -> dict:
+def _choice(model: Trainee, source: Donor, course: Course, options: dict, seed: int, saved: Path, say) -> dict:
     """Which neurons go where, for the donor's own and for the scrambled ones."""
     lessons = course.train[:options["read"]]
     others = [lesson["tokens"][0].tolist() for lesson in course.kept]
@@ -398,7 +408,7 @@ def _choice(model: Trainee, source: Donor, course: Course, options: dict, seed: 
             raise GraftLabError("the two models do not split text into the same tokens, so their states cannot be matched")
     seen = Reading(model, lessons, others, seed)
     say(f"both models read {len(seen.texts)} texts")
-    found, fits = search(source, seen, options["per_layer"], seed, say)
+    found, fits = search(source, seen, options["per_layer"], seed, saved, say)
     chosen = {kind: choose(found[kind], seen, options) for kind in KINDS}
     return {"fits": fits, "origins": {str(layer): [list(o) for o in rows] for layer, rows in chosen["real"][1].items()}} | {
         kind: {layer: [g.slots, g.gate, g.up, g.down] for layer, g in grafts.items()} for kind, (grafts, _) in chosen.items()}

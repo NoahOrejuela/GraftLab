@@ -227,7 +227,12 @@ class SameDonor(Case):
         prompts = [a + b + c for a in LETTERS[:20] for b in LETTERS[20:30] for c in LETTERS[30:34]]
         rows = [model.spell({"prompt": p, "answer": p[0]}) for p in prompts]
         seen = transplant.Reading(model, rows, [model._encode(p)[0].tolist() for p in self.PROMPTS], 0)
-        found, fits = transplant.search(donor.Donor(path), seen, 8, 0)
+        found, fits = transplant.search(donor.Donor(path), seen, 8, 0, self.folder)
+        (self.folder / "layer-2.pt").unlink()   # as if it had stopped there
+        again, same = transplant.search(donor.Donor(path), seen, 8, 0, self.folder)
+        self.assertEqual(same, fits)
+        for one, other in ((a, b) for kind in found for a, b in zip(found[kind], again[kind], strict=True)):
+            self.assertTrue(torch.equal(one.down, other.down) and one.origin == other.origin)
         self.assertEqual([fit["layer"] for fit in fits], [0, 1, 2, 3])
         for one in found["real"]:
             mlp = seen.layers[one.layer][1]
