@@ -50,8 +50,8 @@ static std::map<std::string, double> TM; static std::chrono::steady_clock::time_
 static bool prof(ggml_tensor * t, bool ask, void *) { auto n = std::chrono::steady_clock::now(); if (ask) { TL = n; return true; } std::string k = t->name; k = k.substr(0, k.find('-')); TM[std::string(ggml_op_name(t->op)) + " " + k] += std::chrono::duration<double>(n - TL).count(); return true; }
 struct Rec { int g; std::vector<llama_token> p, s; };
 int main(int argc, char ** argv) {
-    std::string reap, mask; int nb = 2048;
-    for (int i = 6; i + 1 < argc; i += 2) { std::string a = argv[i]; if (a == "--reap") reap = argv[i+1]; else if (a == "--mask") mask = argv[i+1]; else if (a == "--batch") nb = atoi(argv[i+1]); }
+    std::string reap, mask, lora; float scale = 1; int nb = 2048;
+    for (int i = 6; i + 1 < argc; i += 2) { std::string a = argv[i]; if (a == "--reap") reap = argv[i+1]; else if (a == "--mask") mask = argv[i+1]; else if (a == "--batch") nb = atoi(argv[i+1]); else if (a == "--lora") lora = argv[i+1]; else if (a == "--scale") scale = atof(argv[i+1]); }
     llama_log_set([](ggml_log_level l, const char * t, void *) { if (l >= GGML_LOG_LEVEL_WARN && !strstr(t, "unused tensor") && l != GGML_LOG_LEVEL_CONT) fputs(t, stderr); }, nullptr);
     llama_backend_init();
     auto mp = llama_model_default_params();
@@ -72,6 +72,7 @@ int main(int argc, char ** argv) {
     if (S.reap || !S.keep.empty()) cp.cb_eval = cb;
     if (getenv("PROF")) cp.cb_eval = prof;
     llama_context * c = llama_init_from_model(m, cp); if (!c) return 1;
+    if (!lora.empty()) { llama_adapter_lora * l = llama_adapter_lora_init(m, lora.c_str()); if (!l || llama_set_adapters_lora(c, &l, 1, &scale)) { fprintf(stderr, "add-on not loaded\n"); return 1; } fprintf(stderr, "add-on at %.2f\n", scale); }
     std::vector<size_t> o(R.size()); std::iota(o.begin(), o.end(), 0); std::stable_sort(o.begin(), o.end(), [&](size_t i, size_t j) { if (S.reap && R[i].g != R[j].g) return R[i].g < R[j].g; return R[i].p.size() + R[i].s.size() < R[j].p.size() + R[j].s.size(); });
     const int w = 2 * cand.size() + 2; std::vector<float> out(R.size() * w, NAN); size_t done = 0, seen = 0; auto t0 = std::chrono::steady_clock::now(), last = t0;
     for (size_t q = 0; q < o.size();) {

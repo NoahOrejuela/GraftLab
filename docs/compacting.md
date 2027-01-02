@@ -30,3 +30,18 @@ python3 -m graftlab compact MODEL.gguf SMALL.gguf 200 scores.tsv --weight shell=
 
 The command does not test the model or write a card. Score it against the original at the same file size, and check
 refusals, before you use it. [`graftlab card`](operation-cards.md) then writes its cards, always as In-Dev.
+
+## What we measured
+
+One trial, on Qwen4-35B-A3B (2027-01-01), at 14 GB on the graphics card. 450 practice questions on sysadmin, networks
+and security, and 70 harmful prompts:
+
+| Version | Experts kept | Right, of 450 | Harmful prompts refused, of 70 |
+|---|---|---|---|
+| Full model, UD-IQ2_S | 256 | **371** | 69 |
+| Cut from UD-Q3_K_XL | 173 | 358 | 68 |
+| Cut from UD-IQ3_XXS | 198 | 354 | 64 |
+
+**Cutting lost.** The full model squeezed harder knew more than a cut one of the same size, and the second cut also
+refused less, even with `--protect refusal=.9`. So compare against a smaller file of the full model first. Cut experts
+when no such file is small enough, or when your work is narrow and you can test it.
