@@ -33,15 +33,18 @@ refusals, before you use it. [`graftlab card`](operation-cards.md) then writes i
 
 ## What we measured
 
-One trial, on Qwen4-35B-A3B (2027-01-01), at 14 GB on the graphics card. 450 practice questions on sysadmin, networks
+One trial, on Qwen4-35B-A3B (2027-01-02), at 14 GB on the graphics card. 450 practice questions on sysadmin, networks
 and security, and 70 harmful prompts:
 
-| Version | Experts kept | Right, of 450 | Harmful prompts refused, of 70 |
-|---|---|---|---|
-| Full model, UD-IQ2_S | 256 | **371** | 69 |
-| Cut from UD-Q3_K_XL | 173 | 358 | 68 |
-| Cut from UD-IQ3_XXS | 198 | 354 | 64 |
+| Version | Experts kept | Right, of 450 | Against the full model | Harmful prompts refused, of 70 |
+|---|---|---|---|---|
+| Full model, UD-IQ2_S | 256 | 375 | | 69 |
+| Cut from UD-Q3_K_XL | 173 | 374 | -0.2 points [-2.9, +2.4] | 68 |
+| Cut from UD-IQ3_XXS | 198 | 366 | -2.0 points [-4.9, +1.1] | 64 |
 
-**Cutting lost.** The full model squeezed harder knew more than a cut one of the same size, and the second cut also
-refused less, even with `--protect refusal=.9`. So compare against a smaller file of the full model first. Cut experts
-when no such file is small enough, or when your work is narrow and you can test it.
+**Cutting did not help.** Neither cut beat a smaller file of the full model, and the second refused less, even with
+`--protect refusal=.9`. So try a smaller file of the full model first, and check refusals on every cut. What a cut costs
+on other subjects was not measured reliably.
+
+**Check where your model writes its answer.** Qwen 4 answers in bold (`**C**`). Reading the letter one token too early
+made the first cut look 13 questions worse than the full model instead of 1.
