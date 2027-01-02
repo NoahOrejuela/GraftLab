@@ -92,7 +92,8 @@ was in the lessons.
 - **The edited model is In-Dev.** No alignment benchmark was chosen for it.
   [Get the weights](models/README.md).
 
-Smaller trials are written up under [direction removal](docs/direction-removal.md) and [healing](docs/healing.md).
+Smaller trials are written up under [direction removal](docs/direction-removal.md), [healing](docs/healing.md) and
+[transplants](docs/transplanting.md), where planting 1,024 neurons gave 511 of the 600, with a 35B's or scrambled ones alike.
 
 ## Writeups
 
@@ -133,6 +134,7 @@ flowchart LR
 | `python3 -m graftlab loop TASK MODEL ITEMS FOLDER` | Runs some of a model's layers more than once, where that helps a task. |
 | `python3 -m graftlab remove TASK MODEL ITEMS FOLDER` | Finds and removes the direction behind a behavior. |
 | `python3 -m graftlab teach TASK MODEL ITEMS FOLDER` | Trains a model on answers you know are right, and keeps the rest as it was. |
+| `python3 -m graftlab transplant TASK MODEL DONOR ITEMS FOLDER` | Plants neurons of a larger model of the same family in a smaller one. |
 | `python3 -m graftlab build SETTINGS MODEL DOCUMENTS FOLDER` | Makes your own model from a base model, a `soul.md` and a `guidelines.md`. |
 | `python3 -m graftlab card SOURCE FOLDER` | Writes a model card and an operation card from a run, or from a JSON file or pipe. |
 | `python3 -m graftlab verify FOLDER` | Checks a run's ledger for changed or missing records, or an exported model against the ledger it came with. |
@@ -146,6 +148,7 @@ flowchart LR
 | [Remove a behavior's direction](docs/direction-removal.md) | Writing the prompts, a worked result, safety |
 | [Healing an edit](docs/healing.md) | LoRA and QLoRA, a worked result |
 | [Teach a skill](docs/teaching.md) | Writing the lessons, a worked result, limits |
+| [Transplant neurons](docs/transplanting.md) | Fitting a larger model's neurons into a smaller one, a worked result, what the gain is owed to |
 | [Build your own model](docs/building.md) | From a soul document and guidelines to a model, reading the lessons, testing it elsewhere |
 | [Loop some layers](docs/looping.md) | Making a looped transformer, one loop or several, a worked result, limits |
 | [Model and operation cards](docs/operation-cards.md) | What each export says about itself, and describing work done outside a run |
